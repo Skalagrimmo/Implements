@@ -31,3 +31,11 @@ The root-level `fpe-v1.0.0-stable/` is retained as a compatibility mirror. The a
 The visual FPE demo still loads Three.js from CDN, so this is an **offline runtime audit**, not a verified offline visual demo or Android APK. Real-device FPS/RAM and graphics tests remain separate.
 
 See [Ukrainian audit notes](docs/AUDIT_UK.md).
+
+## Headless runtime benchmark (Termux)
+
+```sh
+python tools/bench_runtime.py
+```
+
+The bounded default is a real 6×5 PixelGen world, 12 authoritative revisions, 30 EBE agents and 120 FPE steady ticks. It reports per-operation median, nearest-rank p95 and max time, each process's memory, replay and exact snapshot checks. No renderer, FPS claim or live concurrent host. Lua timings are CPU time; Python/Node timings are monotonic wall time. The default report is `reports/runtime-benchmark.json`. See [benchmark guide](docs/benchmarks/RUNTIME_BENCHMARK_UK.md).

@@ -44,9 +44,12 @@ jobs:
           mode=smoke
           if [ "$FULL" = "true" ]; then mode=full; fi
           python tools/audit.py --suite "$SUITE" --mode "$mode" --report "reports/$SUITE.json"
+      - name: Headless runtime benchmark smoke
+        if: matrix.suite == 'interop'
+        run: python tools/bench_runtime.py --generations 1 --events 3 --agents 6 --ticks 12 --quiet-steps 4 --report reports/runtime-bench-ci.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: implements-audit-${{ matrix.suite }}
-          path: reports/${{ matrix.suite }}.json
+          path: reports/*.json
           if-no-files-found: warn
