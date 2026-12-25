@@ -6,7 +6,6 @@ compact deterministic local-cluster plan suitable for FPE renderers.
 """
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import math
@@ -59,19 +58,23 @@ def pixelgen_world_fingerprint(world: dict[str, Any]) -> str:
     release/schema labels and visual/progression diagnostics do not define the
     semantic world identity.
     """
-    data = copy.deepcopy(world)
+    # JSON serialization is read-only; copy just the dictionaries whose
+    # keys are removed, not every nested sector/bud/scene.
+    data = dict(world)
     for key in _VOLATILE_PIXELGEN_TOP_LEVEL:
         data.pop(key, None)
     data.pop("generator", None)
     data.pop("schema_versions", None)
     gameplay = data.get("gameplay")
     if isinstance(gameplay, dict):
+        gameplay = dict(gameplay)
         gameplay.pop("generator_version", None)
+        data["gameplay"] = gameplay
     return hashlib.sha256(_canonical_bytes(data)).hexdigest()
 
 
 def projection_fingerprint(projection: dict[str, Any]) -> str:
-    data = copy.deepcopy(projection)
+    data = dict(projection)
     data.pop("projection_fingerprint", None)
     return hashlib.sha256(_canonical_bytes(data)).hexdigest()
 

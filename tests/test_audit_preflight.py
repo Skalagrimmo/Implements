@@ -42,9 +42,9 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(audit.main(), 1)
             result = json.loads(report.read_text())
             self.assertEqual(result["blocked_suites"], {"ebe": ["lua"], "fpe": ["node"], "interop": ["lua", "node"]})
-            self.assertEqual(len(result["tests"]), 2)
+            self.assertEqual(len(result["tests"]), 3)
             self.assertTrue(all(test["test"].startswith("PixelGen/") for test in result["tests"]))
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 3)
             self.assertEqual(result["result"], "fail")
 
 if __name__ == "__main__":

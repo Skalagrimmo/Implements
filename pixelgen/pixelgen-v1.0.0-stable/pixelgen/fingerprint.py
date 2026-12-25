@@ -8,8 +8,8 @@ VOLATILE_TOP_LEVEL = {
     "visual_quality",
 }
 
-def normalized_world(world, include_visual=False):
-    data = deepcopy(to_plain(world))
+def _strip_world_metadata(data, include_visual):
+    """Modify only an already detached plain representation."""
     for key in list(VOLATILE_TOP_LEVEL):
         if key == "visual_quality" and include_visual:
             continue
@@ -25,8 +25,16 @@ def normalized_world(world, include_visual=False):
 
     return data
 
+def normalized_world(world, include_visual=False):
+    # Retain the historical detached-return behavior of this helper even
+    # for custom leaves which are not valid JSON.
+    return _strip_world_metadata(deepcopy(to_plain(world)), include_visual)
+
+
 def canonical_json_bytes(world, include_visual=False):
-    data=normalized_world(world, include_visual=include_visual)
+    # to_plain already constructs new dict/list containers recursively.
+    # JSON encoding only reads them; another full deepcopy is unnecessary.
+    data=_strip_world_metadata(to_plain(world), include_visual)
     text=json.dumps(
         data,
         ensure_ascii=False,

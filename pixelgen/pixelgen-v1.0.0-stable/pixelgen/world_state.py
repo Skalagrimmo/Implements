@@ -116,8 +116,8 @@ def initialize_world_state(world):
 
 
 def _state_payload_for_fingerprint(state):
-    data=deepcopy(to_plain(state))
-    return data
+    # to_plain already detaches JSON containers; the encoder is read-only.
+    return to_plain(state)
 
 
 def state_fingerprint(state):

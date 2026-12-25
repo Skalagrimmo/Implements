@@ -109,6 +109,7 @@ def main():
                 print(f"{suite}: BLOCKED (missing {', '.join(missing)}); continuing", flush=True)
                 continue
             if suite == "pixelgen":
+                run("PixelGen/runtime_fingerprint_fastpaths", [py, "tests/test_runtime_fingerprints.py"], ROOT)
                 tests = ["test_v100.py", "test_v093.py"]
                 if full:
                     tests += ["test_v091.py", "test_v092.py", "fuzz_v090.py", "fuzz_v091.py", "fuzz_v092.py", "fuzz_v093.py"]
