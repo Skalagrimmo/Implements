@@ -1,0 +1,49 @@
+name: Implements runtime audit
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run extended fuzz and stress tests
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: implements-audit-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [pixelgen, ebe, fpe, interop]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Lua
+        if: matrix.suite == 'ebe' || matrix.suite == 'interop'
+        run: sudo apt-get update -qq && sudo apt-get install -y lua5.4
+      - name: Run portable audit
+        env:
+          SUITE: ${{ matrix.suite }}
+          FULL: ${{ inputs.full || false }}
+        run: |
+          mode=smoke
+          if [ "$FULL" = "true" ]; then mode=full; fi
+          python tools/audit.py --suite "$SUITE" --mode "$mode" --report "reports/$SUITE.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: implements-audit-${{ matrix.suite }}
+          path: reports/${{ matrix.suite }}.json
+          if-no-files-found: warn

@@ -1,0 +1,31 @@
+# Implements — game-engine toolkit
+
+Three independent, versioned runtimes with one ownership rule: **PixelGen is the objective world authority**. EBE handles local observations, beliefs, institutions and explicit action requests; FPE controls the local view, hierarchy, scheduler and non-authoritative intents.
+
+| Module | Language | Canonical source |
+|---|---|---|
+| PixelGen 1.0 | Python | [pixelgen/](pixelgen/pixelgen-v1.0.0-stable/) |
+| EBE 1.0 | Lua | [ebe/](ebe/ebe-v1.0.0-stable/) |
+| FPE 1.0 | JavaScript + Python bridge | [fpe/](fpe/fpe-v1.0.0-stable/) |
+
+## Termux / low-spec runtime check
+
+Install Python, Node.js, and an available Lua 5.3+ interpreter (for example Lua 5.4). With the repository checked out, run from its root:
+
+```sh
+python tools/audit.py --report reports/smoke.json
+```
+
+For one subsystem, add `--suite pixelgen`, `--suite ebe`, `--suite fpe` or `--suite interop`. For extended fuzz and stress, add `--mode full`. The default smoke profile tests runtime contracts without Pillow, Three.js, a renderer or Android SDK. It runs sequentially and prints the time per command plus a machine-readable report when requested. The full profile is deliberately opt-in for constrained devices.
+
+On CI, each suite runs separately on pull requests, pushes to main and manual runs. Manual full mode is available.
+
+The integration suite checks a real PixelGen event → EBE observation → exported action → PixelGen update → EBE acknowledgment → FPE before/after projections → non-authoritative FPE intent → exact snapshot restore. It also checks a small multi-world PixelGen/FPE bridge fuzz and the duplicate FPE distribution.
+
+## Repository layout decision
+
+The root-level `fpe-v1.0.0-stable/` is retained as a compatibility mirror. The audit detects divergence rather than deleting it or changing the stable runtime API. Use the nested canonical FPE directory for new integration work.
+
+The visual FPE demo still loads Three.js from CDN, so this is an **offline runtime audit**, not a verified offline visual demo or Android APK. Real-device FPS/RAM and graphics tests remain separate.
+
+See [Ukrainian audit notes](docs/AUDIT_UK.md).
