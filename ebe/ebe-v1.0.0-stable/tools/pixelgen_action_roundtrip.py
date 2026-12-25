@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse, os, shutil, subprocess, sys, tempfile
+import argparse, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 
@@ -14,24 +14,45 @@ def parse_kv(text:str):
 
 
 def resolve_lua(explicit=None):
-    """Choose standard Lua on Android/Linux; TeX Live is not required."""
+    """Probe the actual Lua runtime (including Termux versioned binaries)."""
     candidates = [explicit] if explicit else [
-        os.environ.get("LUA"), "lua5.4", "lua54", "lua5.3", "lua53", "lua", "texlua",
+        os.environ.get("LUA"), "lua5.4", "lua54", "lua-5.4",
+        "lua5.5", "lua55", "lua-5.5", "lua5.3", "lua53", "lua-5.3",
+        "lua", "texlua",
     ]
-    for candidate in candidates:
-        if not candidate:
-            continue
-        exe = shutil.which(candidate)
-        if exe is None:
-            continue
-        try:
-            probe = subprocess.run([exe, "-v"], capture_output=True, text=True, timeout=5)
-            version = probe.stdout + probe.stderr
-            if probe.returncode == 0 and ("Lua 5.3" in version or "Lua 5.4" in version or "Lua 5.5" in version or Path(exe).name in ("texlua", "texlua.exe")):
-                return exe
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-    raise SystemExit("Lua 5.3+ not found; install Lua or pass --lua /path/to/lua")
+    seen = set()
+    rejected = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="implements-lua-") as temp:
+            script = Path(temp) / "probe.lua"
+            script.write_text("print(_VERSION)\n", encoding="utf-8")
+            for candidate in candidates:
+                if not candidate:
+                    continue
+                exe = shutil.which(candidate)
+                if not exe:
+                    continue
+                exe = os.path.abspath(exe)
+                if exe in seen:
+                    continue
+                seen.add(exe)
+                try:
+                    probe = subprocess.run([exe, str(script)], capture_output=True, text=True, timeout=5)
+                    match = re.search(r"^Lua (\d+)\.(\d+)\s*$", probe.stdout, re.MULTILINE)
+                    if probe.returncode == 0 and match and tuple(map(int, match.groups())) >= (5, 3):
+                        return exe
+                    detail = (probe.stdout + " " + probe.stderr).strip().replace("\n", " ")[:160]
+                    rejected.append(f"{candidate}: exit {probe.returncode}, {detail or 'no Lua version'}")
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    rejected.append(f"{candidate}: {exc}")
+    except OSError as exc:
+        raise SystemExit(f"Lua probe could not create a temporary file: {exc}") from exc
+    tried = ", ".join(x for x in candidates if x)
+    details = "; ".join(rejected) if rejected else "none of the candidates was found on PATH"
+    raise SystemExit(
+        f"Lua 5.3+ unavailable (tried: {tried}; {details}). "
+        "Termux: pkg install lua54; or use --lua /path/to/lua"
+    )
 
 
 def main():

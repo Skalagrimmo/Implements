@@ -67,6 +67,8 @@ def main():
     node = None
     started = time.monotonic()
     failed = False
+    dependency_errors = {}
+    blocked_suites = {}
 
     def run(label, command, cwd):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(cwd))
@@ -85,14 +87,27 @@ def main():
         results.append({"test": label, "exit_code": code, "elapsed_seconds": elapsed})
         print(f"{label}: {'PASS' if code == 0 else 'FAIL'} ({elapsed:.3f}s)", flush=True)
 
-    try:
-        if "ebe" in suites or "interop" in suites:
+    # Discover dependencies independently; missing Lua or Node must not stop
+    # unrelated suites from producing useful results on a constrained device.
+    if "ebe" in suites or "interop" in suites:
+        try:
             lua = lua_executable(args.lua)
-        if "fpe" in suites or "interop" in suites:
-            node = shutil.which(args.node)
-            if not node:
-                raise RuntimeError("Node.js not found; install nodejs or pass --node")
+        except (RuntimeError, OSError, SystemExit) as exc:
+            dependency_errors["lua"] = str(exc)
+    if "fpe" in suites or "interop" in suites:
+        node = shutil.which(args.node)
+        if not node:
+            dependency_errors["node"] = "Node.js not found; Termux: pkg install nodejs-lts (or nodejs); or pass --node"
+    requirements = {"pixelgen": (), "ebe": ("lua",), "fpe": ("node",), "interop": ("lua", "node")}
+    for name, error in dependency_errors.items():
+        print(f"{name}: {error}", file=sys.stderr, flush=True)
+    try:
         for suite in suites:
+            missing = [name for name in requirements[suite] if name in dependency_errors]
+            if missing:
+                blocked_suites[suite] = missing
+                print(f"{suite}: BLOCKED (missing {', '.join(missing)}); continuing", flush=True)
+                continue
             if suite == "pixelgen":
                 tests = ["test_v100.py", "test_v093.py"]
                 if full:
@@ -137,13 +152,14 @@ def main():
     except (RuntimeError, OSError, SystemExit) as exc:
         print(str(exc), file=sys.stderr)
         failed = True
-    failed = failed or not results or any(x["exit_code"] != 0 for x in results)
+    failed = failed or bool(blocked_suites) or not results or any(x["exit_code"] != 0 for x in results)
     report = {
         "schema": 1, "suite": args.suite, "mode": args.mode,
         "python": sys.version.split()[0], "lua": Path(lua).name if lua else None,
         "node": Path(node).name if node else None,
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "result": "fail" if failed else "pass", "tests": results,
+        "dependency_errors": dependency_errors, "blocked_suites": blocked_suites,
     }
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

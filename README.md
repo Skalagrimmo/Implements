@@ -16,6 +16,8 @@ Install Python, Node.js, and an available Lua 5.3+ interpreter (for example Lua 
 python tools/audit.py --report reports/smoke.json
 ```
 
+On Termux, if Lua is missing: `pkg install lua54`. If Node.js is also missing: `pkg install nodejs-lts` (or `nodejs`). Use `--lua /path/to/lua` if necessary. The audit probes Lua's real version and recognizes versioned executable names. Missing dependencies block only the affected suites; remaining suites still run, and the overall report remains a failure until all requested suites pass.
+
 For one subsystem, add `--suite pixelgen`, `--suite ebe`, `--suite fpe` or `--suite interop`. For extended fuzz and stress, add `--mode full`. The default smoke profile tests runtime contracts without Pillow, Three.js, a renderer or Android SDK. It runs sequentially and prints the time per command plus a machine-readable report when requested. The full profile is deliberately opt-in for constrained devices.
 
 On CI, each suite runs separately on pull requests, pushes to main and manual runs. Manual full mode is available.
