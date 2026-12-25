@@ -56,3 +56,53 @@ Repeat on the same phone with `python tools/bench_runtime.py`. Compare
 memory peaks. FPE JS and EBE Lua are not optimized by this change. After the
 phone measurement, prioritize decoupling authoritative events, EBE cognition
 and plan updates from rendering; steady FPE step is already inexpensive.
+
+## Termux recheck after Python fast paths (commit 9886ee7)
+
+Same canonical profile, same world fingerprint, exact replay/restore, 396 FPE
+updates and 56 delivered observations. Total 36.714 s vs 66.110 s before
+(44.5% less elapsed time, 1.80× speedup).
+
+| Operation | Baseline P50 ms | Optimized P50 ms |
+|---|---:|---:|
+| PixelGen state initialize | 1695.582 | 680.976 |
+| PixelGen apply event | 2145.307 | 709.547 |
+| Python bridge projection update | 543.268 | 183.803 |
+| PixelGen replay check | 2371.024 | 845.638 |
+| EBE advance quiet (CPU) | 62.696 | 55.709 |
+| EBE local assignment (CPU) | 40.721 | 41.184 |
+| FPE steady step | 0.510 | 0.507 |
+
+Separate peak RSS: Python 33700 KiB, Lua 9404 KiB, Node 74896 KiB. Only
+the Python fast paths changed between these runs; EBE and FPE fluctuations
+should not be attributed to an optimization of those runtimes.
+
+## EBE fast-path follow-up
+
+Native Lua 5.4 local development run, same 6×5/30 NPC/12-event canonical
+fixture. Median of the per-run medians, 3 interleaved pairs, CPU ms:
+
+| Operation | Before | After | Speedup |
+|---|---:|---:|---:|
+| advance quiet | 4.8175 | 2.4835 | 1.94× |
+| advance after event | 3.4260 | 1.7935 | 1.91× |
+| assign local observations | 3.2095 | 1.0865 | 2.95× |
+
+Each of the six snapshots (including delivery log, cognition, reaction and
+bus history) had identical SHA-256:
+8b7048e91c2eefb3800bd26bcdb961c48a072b244b734def0f8c17b6d2ace773.
+The first optimization avoids cloning each native memory entry during a
+read-only rebuild; external memory implementations and overridden claims
+hooks keep the copying protocol. The second uses the default string sort
+only for all-string keys and reuses the sorted agent IDs between
+observations that deliver nothing, refreshing after successful delivery
+to preserve callback-driven changes. No change to cadence or decay,
+reaction evaluation, output detachment, numeric key ordering, or save schema.
+Local timings are not Android measurements; re-run the unchanged full
+benchmark on the same handset.
+
+Host design implication: renderer, cognition, and authoritative event
+processing cannot assume a shared 60 Hz deadline. Authoritative events
+should ultimately be processed on a bounded background queue, with
+revision-consistent delivery to EBE/FPE and snapshots published to the
+render path. This is a design recommendation, not an implemented host.

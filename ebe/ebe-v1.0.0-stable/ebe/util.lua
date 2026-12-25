@@ -31,7 +31,17 @@ end
 
 function Util.sorted_keys(t)
   local keys = {}
-  for k in pairs(t or {}) do keys[#keys + 1] = k end
+  local strings_only = true
+  for k in pairs(t or {}) do
+    keys[#keys + 1] = k
+    if type(k) ~= "string" then strings_only = false end
+  end
+  -- The default comparator orders strings identically to tostring(a) < tostring(b).
+  -- Keep the original mixed/numeric-key ordering (including lexical numeric order).
+  if strings_only then
+    table.sort(keys)
+    return keys
+  end
   table.sort(keys, function(a, b)
     local ta, tb = type(a), type(b)
     if ta == tb then return tostring(a) < tostring(b) end
