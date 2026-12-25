@@ -1,5 +1,9 @@
 # Changelog
 
+## Runtime audit fixes
+
+- Preserve PixelGen's numeric revision set (including revision zero and gaps) in strict JSON runtime snapshot round-trips. Lua snapshots, version identifiers and generic JSON key validation remain unchanged.
+
 ## 1.0.0 — Stable Epistemic Runtime
 
 - Promoted the frozen v0.9 architecture without adding a new cognition subsystem.

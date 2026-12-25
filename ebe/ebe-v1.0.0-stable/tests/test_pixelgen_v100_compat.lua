@@ -34,6 +34,43 @@ local key="front:front_0:status"
 truth(rt.agents.mara.beliefs[key],"PixelGen 1.0 evidence did not form Mara belief")
 truth(rt.agents.iva.beliefs[key],"PixelGen 1.0 evidence did not form Iva belief")
 
+-- Real PixelGen runtime snapshots contain a non-array revision set. Keep its
+-- numeric keys exact across JSON, including zero, gaps and duplicate ingestion.
+local Snapshot=require("ebe.persistence.snapshot")
+local pr=Runtime.new({seed=1000})
+pr:add_agent({id="mara",sector={0,2},faction="watch"})
+local initial=Util.deepcopy(bundle)
+initial.source.state_revision=0
+initial.source.since_revision=0
+initial.events={}
+initial.observations={}
+pr:ingest_pixelgen(initial)
+pr:ingest_pixelgen(bundle)
+pr:assign_local_observations()
+local live=pr:snapshot()
+local revisions=live.integration_state.pixelgen.revisions
+truth(revisions[0] and revisions[bundle.source.state_revision],"missing imported revisions")
+local payload=Snapshot.to_json(live)
+local restored=Runtime.restore(Snapshot.from_json(payload))
+eq(Util.canonical(restored:snapshot()),Util.canonical(live),"PixelGen JSON restore changed snapshot")
+eq(Snapshot.to_json(restored:snapshot()),payload,"PixelGen JSON replay changed bytes")
+truth(revisions[0] and revisions["0"]==nil,"JSON encoding mutated snapshot")
+eq(restored:ingest_pixelgen(bundle).events,0,"restored bridge lost event deduplication")
+eq(restored:assign_local_observations(),0,"restored bridge lost observation deduplication")
+local path=os.tmpname()
+Snapshot.write_runtime_json_atomic(path,live)
+local disk=Snapshot.read_runtime_json(path)
+os.remove(path)
+eq(Util.canonical(disk),Util.canonical(live),"atomic JSON changed revision set")
+-- Backward-compatible dense array representation and strict generic JSON keys.
+local dense=Util.deepcopy(live)
+dense.integration_state.pixelgen.revisions={true,true}
+eq(Util.canonical(Snapshot.from_json(Snapshot.to_json(dense))),Util.canonical(dense),"dense revision set changed")
+local collision=Util.deepcopy(live)
+collision.integration_state.pixelgen.revisions["0"]=true
+truth(not pcall(Snapshot.to_json,collision),"duplicate numeric/string revision key accepted")
+truth(not pcall(require("ebe.persistence.json").encode,{[0]=true}),"generic JSON accepted numeric object key")
+ 
 -- The full PixelGen 1.0 world remains valid input for the v0.5 network layer.
 local world=dofile(root.."/demo/pixelgen_v100_network.lua")
 local plan1=NetworkSynth.synthesize(world,{allow_gated=true,allow_secret=false})

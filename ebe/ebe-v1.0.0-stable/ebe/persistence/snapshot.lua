@@ -195,12 +195,60 @@ function Snapshot.read_lua(path,opts)
   return parse_safe_lua(read_all(path,(opts or {}).max_bytes),opts)
 end
 
+-- PixelGen tracks seen revisions as a numeric-key set, including revision 0.
+-- Lua snapshots preserve that set; JSON objects must use string keys. Convert
+-- only this known runtime metadata field, keeping the generic JSON codec strict.
+local function json_revision_map(data, decoding)
+  if type(data)~="table" or not Contract.ACCEPTED_SNAPSHOT_VERSIONS[rawget(data,"version")] then return data end
+  local integration=rawget(data,"integration_state")
+  local pixelgen=type(integration)=="table" and rawget(integration,"pixelgen")
+  local revisions=type(pixelgen)=="table" and rawget(pixelgen,"revisions")
+  if type(revisions)~="table" then return data end
+  for _,t in ipairs({data,integration,pixelgen,revisions}) do
+    assert(getmetatable(t)==nil,"JSON refuses tables with metatables")
+  end
+  local converted={}
+  local count,maximum,dense=0,0,true
+  for k,v in pairs(revisions) do
+    assert(type(k)=="string" or type(k)=="number","invalid PixelGen revision key type")
+    local n=math.tointeger(tonumber(k))
+    assert(n and n>=0,"invalid PixelGen revision key")
+    count=count+1
+    maximum=math.max(maximum,n)
+    dense=dense and type(k)=="number" and n>=1
+    assert(v==true,"invalid PixelGen revision set value")
+    local key=tostring(n)
+    if type(k)=="string" then assert(k==key,"noncanonical PixelGen revision key")
+    else assert(type(k)=="number","invalid PixelGen revision key type") end
+    local target=decoding and n or key
+    assert(converted[target]==nil,"duplicate PixelGen revision key")
+    converted[target]=true
+  end
+  -- Retain the historical array representation where it was already valid.
+  if not decoding and dense and maximum==count then return data end
+  if decoding then
+    pixelgen.revisions=converted
+    return data
+  end
+  local function shallow(t)
+    local out={}
+    for k,v in pairs(t) do out[k]=v end
+    return out
+  end
+  -- Do not mutate a caller-owned snapshot or stringify arbitrary numeric keys.
+  local out=shallow(data)
+  out.integration_state=shallow(integration)
+  out.integration_state.pixelgen=shallow(pixelgen)
+  out.integration_state.pixelgen.revisions=converted
+  return out
+end
+
 function Snapshot.to_json(data,opts)
-  return Json.encode(data,opts).."\n"
+  return Json.encode(json_revision_map(data,false),opts).."\n"
 end
 
 function Snapshot.from_json(text,opts)
-  return Json.decode(text,opts)
+  return json_revision_map(Json.decode(text,opts),true)
 end
 
 function Snapshot.write_json(path,data,opts)
@@ -208,7 +256,7 @@ function Snapshot.write_json(path,data,opts)
 end
 
 function Snapshot.read_json(path,opts)
-  return Json.decode(read_all(path,(opts or {}).max_bytes),opts)
+  return Snapshot.from_json(read_all(path,(opts or {}).max_bytes),opts)
 end
 
 local function file_exists(path)
