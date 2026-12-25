@@ -51,4 +51,4 @@ fs.writeFileSync(output,JSON.stringify({samples_ms:raw,node_version:process.vers
   final_revision:finalRevision,updates_total:updates,budget_respected:true,restore_exact:true,
   snapshot_bytes:Buffer.byteLength(text),memory:{rss_kib:used.rss/1024,
     peak_rss_kib:process.resourceUsage().maxRSS,heap_used_kib:used.heapUsed/1024,
-    heap_peak_sampled_kib:sampledHeap/1024}}));
+    heap_peak_sampled_kib:Math.max(sampledHeap,used.heapUsed)/1024}}));

@@ -51,7 +51,8 @@ local restored=timed("ebe.restore",function() return EBE.Runtime.restore(EBE.Sna
 local exact=EBE.Snapshot.to_json(restored:snapshot())==serialized
 assert(exact,"EBE exact JSON snapshot roundtrip failed")
 -- Lua heap is not full process RAM. /proc may be unavailable on some devices.
-local memory={lua_heap_kib=collectgarbage("count"),lua_heap_peak_sampled_kib=peak_heap}
+local final_heap=collectgarbage("count")
+local memory={lua_heap_kib=final_heap,lua_heap_peak_sampled_kib=math.max(peak_heap,final_heap)}
 local proc=io.open("/proc/self/status","r")
 if proc then
   for line in proc:lines() do

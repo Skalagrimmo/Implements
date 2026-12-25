@@ -47,6 +47,9 @@ jobs:
       - name: Headless runtime benchmark smoke
         if: matrix.suite == 'interop'
         run: python tools/bench_runtime.py --generations 1 --events 3 --agents 6 --ticks 12 --quiet-steps 4 --report reports/runtime-bench-ci.json
+      - name: Headless runtime benchmark canonical profile
+        if: matrix.suite == 'interop'
+        run: python tools/bench_runtime.py --report reports/runtime-bench-canonical.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
