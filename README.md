@@ -46,7 +46,7 @@ The bounded default is a real 6×5 PixelGen world, 12 authoritative revisions, 3
 python tools/bench_host.py
 ```
 
-A bounded local FIFO, resident PixelGen/EBE/FPE processes, revision-consistent published plans, and a synthetic 60 Hz UI heartbeat. See [host architecture and Termux test](docs/ASYNC_HOST_UK.md). No GPU renderer or automatic crash recovery yet.
+A bounded local FIFO, resident PixelGen/EBE/FPE processes, overlapping EBE/FPE handoff within a command, revision-consistent published plans, and a synthetic 60 Hz UI heartbeat. The private host caches its own static world identity; public validation remains unchanged. The benchmark reports per-stage timing and supports `--execution reference` for a sequential full-validation comparison. See [host architecture and Termux test](docs/ASYNC_HOST_UK.md). No GPU renderer or automatic crash recovery yet.
 
 ### Coherent host checkpoint benchmark
 

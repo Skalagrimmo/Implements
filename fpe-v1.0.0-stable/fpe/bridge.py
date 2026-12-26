@@ -121,7 +121,7 @@ def _state_maps(state: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     return territories, fronts
 
 
-def _validate_source_identity(world: dict[str, Any], state: dict[str, Any]) -> str:
+def _validate_source_identity(world: dict[str, Any], state: dict[str, Any], owned_world_fingerprint=None) -> str:
     cols = _int(world.get("cols"), "world.cols", 1)
     rows = _int(world.get("rows"), "world.rows", 1)
     seed = _int(world.get("seed"), "world.seed")
@@ -133,7 +133,7 @@ def _validate_source_identity(world: dict[str, Any], state: dict[str, Any]) -> s
         raise BridgeError(f"state/world dimensions mismatch: {dims!r} != {[cols, rows]!r}")
     if src.get("seed") != seed:
         raise BridgeError("state/world seed mismatch")
-    actual_fp = pixelgen_world_fingerprint(world)
+    actual_fp = pixelgen_world_fingerprint(world) if owned_world_fingerprint is None else owned_world_fingerprint
     if src.get("fingerprint") != actual_fp:
         raise BridgeError("state.source_world fingerprint does not match world semantics")
     return actual_fp
@@ -272,9 +272,14 @@ def _sector_projection(
 
 
 def build_projection(world: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    return _build_projection(world, state)
+
+
+def _build_projection(world, state, owned_world_fingerprint=None):
+    # Private owned-world fast path; the public builder always hashes its input.
     if not isinstance(world, dict) or not isinstance(state, dict):
         raise BridgeError("world and state must be JSON objects")
-    world_fp = _validate_source_identity(world, state)
+    world_fp = _validate_source_identity(world, state, owned_world_fingerprint)
     cols = _int(world.get("cols"), "world.cols", 1)
     rows = _int(world.get("rows"), "world.rows", 1)
     seed = _int(world.get("seed"), "world.seed")

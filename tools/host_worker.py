@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 from bench_runtime import ROOT, EBE, FPE, resolve_lua
 from host_checkpoint import CONFIG_KEYS, MAX_BYTES, decode, read_checkpoint, write_checkpoint
@@ -15,7 +16,9 @@ from pixelgen.runtime_api import (apply_event, ebe_runtime_bundle, export_lua,
                                   generate_semantic_world, initialize_state,
                                   load_runtime_profile, replay_events, world_fingerprint)
 from pixelgen.serialization import to_plain
-from fpe.bridge import build_projection, write_json
+from fpe.bridge import build_projection, _build_projection, pixelgen_world_fingerprint, write_json
+from pixelgen.world_state import apply_world_event
+from pixelgen.world_state_integrity import _validate_world_state
 
 MAX_LINE = 8 * 1024 * 1024
 
@@ -42,20 +45,39 @@ class Resident:
                                      stdout=subprocess.PIPE, text=True, encoding="utf-8",
                                      env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
 
-    def request(self, message):
+        self.pending = False
+
+    def submit(self, message):
+        if self.pending:
+            raise RuntimeError("resident request already pending")
         send(self.proc.stdin, message)
+        self.pending = True
+
+    def receive(self):
+        if not self.pending:
+            raise RuntimeError("no pending resident request")
         line = self.proc.stdout.readline(MAX_LINE + 1)
         if not line.endswith("\n") or len(line) > MAX_LINE:
             raise RuntimeError("resident worker exited or returned an invalid frame")
         reply = json.loads(line)
         if not isinstance(reply, dict):
             raise RuntimeError("invalid resident reply")
+        self.pending = False
         return reply
+
+    def request(self, message):
+        self.submit(message)
+        return self.receive()
 
     def close(self, graceful=False):
         try:
-            if graceful and self.proc.poll() is None:
-                self.request({"op": "close"})
+            if self.proc.poll() is None:
+                if self.pending:
+                    # A partial handoff must not wait on a potentially full
+                    # stdout pipe; discard the private resident immediately.
+                    self.proc.kill()
+                elif graceful:
+                    self.request({"op": "close"})
         finally:
             self.proc.stdin.close()
             try:
@@ -76,12 +98,70 @@ class Coordinator:
         self.world = None
         self.sequence = 0
 
-    def prepare(self, state, since):
-        # A single bounded pair of scratch files is reused, only after both readers finish.
+    def prepare_bundle(self, state, since):
         export_lua(ebe_runtime_bundle(self.world, state, since_revision=since),
                    self.bundle_path)
-        projection = build_projection(self.plain_world, to_plain(state))
+
+    def prepare_projection(self, state):
+        plain = to_plain(state)
+        projection = (build_projection(self.plain_world, plain) if self.reference
+                      else _build_projection(self.plain_world, plain, self.world_fp))
         write_json(projection, self.projection_path)
+
+    def prepare(self, state, since):
+        self.prepare_bundle(state, since)
+        self.prepare_projection(state)
+
+    def pair(self, ebe_command, fpe_command):
+        if self.reference:
+            return self.ebe.request(ebe_command), self.fpe.request(fpe_command)
+        self.ebe.submit(ebe_command)
+        self.fpe.submit(fpe_command)
+        return self.ebe.receive(), self.fpe.receive()
+
+    def apply(self, event):
+        if self.reference:
+            return apply_event(self.world, self.state, event)
+        # Static world is generated here, kept private and never mutated by
+        # the host. Hash the two representations once, verify equality on init.
+        candidate = apply_world_event(self.world, self.state, event,
+                                      source_fingerprint=self.world_fp)
+        errors = _validate_world_state(self.world, candidate, self.world_fp)
+        if errors:
+            raise RuntimeError("runtime event produced invalid state: " + "; ".join(errors[:20]))
+        return candidate
+
+    def event(self, event):
+        start = time.perf_counter()
+        prior = self.state["clock"]["revision"]
+        candidate = self.apply(event)
+        applied = time.perf_counter()
+        self.prepare_bundle(candidate, prior)
+        bundled = time.perf_counter()
+        ebe_cmd = {"op": "event", "path": self.bundle_path}
+        fpe_cmd = {"op": "event", "path": self.projection_path}
+        # EBE can start while Python builds the independent FPE projection.
+        # No next command or new frame is allowed before BOTH acknowledgements.
+        if not self.reference:
+            self.ebe.submit(ebe_cmd)
+        self.prepare_projection(candidate)
+        projected = time.perf_counter()
+        if self.reference:
+            self.ep, self.fp = self.pair(ebe_cmd, fpe_cmd)
+        else:
+            self.fpe.submit(fpe_cmd)
+            self.ep, self.fp = self.ebe.receive(), self.fpe.receive()
+        if self.ep["revision"] != prior+1 or self.fp["revision"] != prior+1:
+            raise RuntimeError("inconsistent engine revisions")
+        self.state = candidate
+        done = time.perf_counter()
+        self.event_timing_ms = {
+            "apply": (applied-start)*1000,
+            "bundle": (bundled-applied)*1000,
+            "projection": (projected-bundled)*1000,
+            "handoff_wait": (done-projected)*1000,
+            "total": (done-start)*1000,
+        }
 
     def frame(self, include_plan=False):
         revision = self.state["clock"]["revision"]
@@ -107,12 +187,15 @@ class Coordinator:
         if not node:
             raise RuntimeError("Node.js not found")
         self.config = {k: c[k] for k in CONFIG_KEYS}
+        self.reference = c.get("execution", "pipeline") == "reference"
         saved = read_checkpoint(c["restore_from"]) if c.get("restore_from") else None
         if saved is not None and saved["config"] != self.config:
             raise ValueError("checkpoint config does not match host configuration")
         self.world = generate_semantic_world(load_runtime_profile(), c["seed"], c["cols"], c["rows"])
         self.plain_world = to_plain(self.world)
         self.world_fp = world_fingerprint(self.world)
+        if pixelgen_world_fingerprint(self.plain_world) != self.world_fp:
+            raise RuntimeError("PixelGen/FPE world identity mismatch")
         if saved is None:
             self.state = initialize_state(self.world)
         else:
@@ -126,20 +209,22 @@ class Coordinator:
         self.ebe = Resident([lua, str(ROOT / "tools/host_ebe.lua"), str(EBE)])
         self.fpe = Resident([node, str(ROOT / "tools/host_fpe.js"), str(FPE)])
         if saved is None:
-            self.ep = self.ebe.request({"op": "init", "path": self.bundle_path,
-                                       **{k: c[k] for k in ("cols", "rows", "agents", "seed")}})
-            self.fp = self.fpe.request({"op": "init", "path": self.projection_path,
-                                       **{k: c[k] for k in ("budget", "expanded")}})
+            self.ep, self.fp = self.pair(
+                {"op": "init", "path": self.bundle_path,
+                 **{k: c[k] for k in ("cols", "rows", "agents", "seed")}},
+                {"op": "init", "path": self.projection_path,
+                 **{k: c[k] for k in ("budget", "expanded")}})
         else:
             self.ebe_save.write_text(saved["ebe_snapshot"],encoding="utf-8")
             write_json(saved["fpe_snapshot"],self.fpe_save)
-            self.ep = self.ebe.request({"op": "restore", "path": str(self.ebe_save),
-                                       "bundle": self.bundle_path, "revision": saved["revision"],
-                                       "delivered": saved["ebe_delivered"], "seed": c["seed"],
-                                       "agents": c["agents"]})
-            self.fp = self.fpe.request({"op": "restore", "path": str(self.fpe_save),
-                                       "projection": self.projection_path, "budget": c["budget"],
-                                       "updates": saved["fpe_updates"]})
+            self.ep, self.fp = self.pair(
+                {"op": "restore", "path": str(self.ebe_save),
+                 "bundle": self.bundle_path, "revision": saved["revision"],
+                 "delivered": saved["ebe_delivered"], "seed": c["seed"],
+                 "agents": c["agents"]},
+                {"op": "restore", "path": str(self.fpe_save),
+                 "projection": self.projection_path, "budget": c["budget"],
+                 "updates": saved["fpe_updates"]})
         return self.frame(include_plan=True)
 
     @staticmethod
@@ -153,8 +238,8 @@ class Coordinator:
     def checkpoint(self, path):
         # The FIFO is at a complete command boundary and only this process can
         # mutate any runtime. All three snapshots refer to the same revision.
-        self.ep = self.ebe.request({"op":"checkpoint","path":str(self.ebe_save)})
-        self.fp = self.fpe.request({"op":"checkpoint","path":str(self.fpe_save)})
+        self.ep, self.fp = self.pair({"op":"checkpoint","path":str(self.ebe_save)},
+                                     {"op":"checkpoint","path":str(self.fpe_save)})
         self.frame()  # verify revision agreement before replacing the save
         payload = {"config":self.config,"world_fingerprint":self.world_fp,
                    "sequence":self.sequence+1,"revision":self.state["clock"]["revision"],
@@ -170,14 +255,7 @@ class Coordinator:
         if self.world is None:
             raise RuntimeError("host is not initialized")
         if op == "event":
-            # PixelGen remains sole authoritative writer. No public frame is
-            # released until both consumers acknowledge exactly this revision.
-            prior = self.state["clock"]["revision"]
-            candidate = apply_event(self.world, self.state, c["event"])
-            self.prepare(candidate, prior)
-            self.ep = self.ebe.request({"op": "event", "path": self.bundle_path})
-            self.fp = self.fpe.request({"op": "event", "path": self.projection_path})
-            self.state = candidate
+            self.event(c["event"])
         elif op == "cognition":
             self.ep = self.ebe.request({"op": op, "hours": c["hours"]})
         elif op == "plan":
@@ -217,7 +295,11 @@ def main():
                 coordinator.ebe = coordinator.fpe = None
                 send(sys.stdout, {"ok": True, "closed": True})
                 break
-            send(sys.stdout, {"ok": True, "frame": coordinator.run(command)})
+            frame = coordinator.run(command)
+            reply = {"ok": True, "frame": frame}
+            if command["op"] == "event":
+                reply["event_timing_ms"] = coordinator.event_timing_ms
+            send(sys.stdout, reply)
     except (Exception, SystemExit) as exc:
         # Do not attempt to continue after an uncertain/partial handoff.
         send(sys.stdout, {"ok": False, "error": str(exc)})

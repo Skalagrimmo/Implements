@@ -51,7 +51,7 @@ class Frame:
 
 class AsyncHost:
     def __init__(self, *, cols=6, rows=5, seed=7301, agents=30, budget=3,
-                 expanded=2, capacity=4, timeout=120, lua=None, node="node", restore_from=None):
+                 expanded=2, capacity=4, timeout=120, lua=None, node="node", restore_from=None, execution="pipeline"):
         for name, value, lo, hi in (
             ("cols", cols, 2, 12), ("rows", rows, 2, 12),
             ("seed", seed, 0, 2**31-1), ("agents", agents, 1, 256),
@@ -60,8 +60,10 @@ class AsyncHost:
         ):
             if type(value) is not int or not lo <= value <= hi:
                 raise ValueError(f"{name} must be in {lo}..{hi}")
+        if execution not in ("pipeline", "reference"):
+            raise ValueError("execution must be pipeline or reference")
         self.config = dict(op="init", cols=cols, rows=rows, seed=seed, agents=agents,
-                           budget=budget, expanded=expanded, lua=lua, node=node)
+                           budget=budget, expanded=expanded, lua=lua, node=node, execution=execution)
         if restore_from is not None:
             self.config["restore_from"] = os.path.abspath(os.fspath(restore_from))
         self.capacity = capacity
@@ -70,6 +72,7 @@ class AsyncHost:
         self.failure: HostError | None = None
         self.pending = 0
         self.max_pending = 0
+        self.last_event_timing = None
         self.plan_transfers = 0
         self.plan_payload_bytes = 0
         self._queue = asyncio.Queue(maxsize=capacity)
@@ -174,6 +177,8 @@ class AsyncHost:
                 if "plan_json" in result["frame"]:
                     self.plan_transfers += 1
                     self.plan_payload_bytes += len(frame.plan_json.encode("utf-8"))
+                if op == "event":
+                    self.last_event_timing = (frame.revision, tuple(sorted(result["event_timing_ms"].items())))
                 self.latest = frame
                 if not future.done():
                     future.set_result(frame)

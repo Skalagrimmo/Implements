@@ -12,13 +12,14 @@ from bench_runtime import ROOT, stats, proc_memory
 
 async def run(args):
     host = AsyncHost(agents=args.agents, capacity=args.capacity,
-                     lua=args.lua, node=args.node, timeout=args.timeout)
+                     lua=args.lua, node=args.node, timeout=args.timeout, execution=args.execution)
     start = time.perf_counter()
     await host.start()
     startup = time.perf_counter() - start
     pending = {}
     latencies = {"event": [], "cognition": [], "plan": []}
     counts = dict.fromkeys(latencies, 0)
+    event_stages = {}
     rss_peak = None
     def sample_memory(frame):
         nonlocal rss_peak
@@ -51,6 +52,10 @@ async def run(args):
                     counts[key] += 1
                     del pending[key]
                     if key == "event":
+                        revision, timing = host.last_event_timing
+                        assert revision == frame.revision
+                        for stage, ms in timing:
+                            event_stages.setdefault(stage, []).append(ms)
                         print(f"Committed {frame.revision}/{args.events} | EBE evidence {frame.ebe_delivered}", flush=True)
             if counts["event"] >= args.events:
                 break
@@ -102,7 +107,9 @@ async def run(args):
         assert frame.fpe_tick == counts["plan"]-1
         assert frame.ebe_tick == counts["cognition"]*.25
         assert host.plan_transfers == args.events+1
-        report = {"schema":1, "result":"pass", "startup_seconds":round(startup,3),
+        assert all(len(v) == args.events for v in event_stages.values())
+        report = {"schema":1, "result":"pass", "execution":args.execution,
+                  "event_stage_ms":{k:stats(v,"wall") for k,v in event_stages.items()}, "startup_seconds":round(startup,3),
                   "elapsed_seconds":round(elapsed,3), "revision":frame.revision,
                   "world_fingerprint":frame.world_fingerprint,
                   "command_counts":counts, "ebe_delivered":frame.ebe_delivered,
@@ -135,6 +142,7 @@ async def run(args):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--execution",choices=("pipeline","reference"),default="pipeline")
     p.add_argument("--events",type=int,default=6)
     p.add_argument("--agents",type=int,default=30)
     p.add_argument("--capacity",type=int,default=4)

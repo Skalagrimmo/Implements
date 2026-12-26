@@ -56,6 +56,9 @@ jobs:
       - name: Live host heartbeat benchmark
         if: matrix.suite == 'interop'
         run: python tools/bench_host.py --events 3 --report reports/host-benchmark-ci.json
+      - name: Pipeline parity and partial-handoff isolation
+        if: matrix.suite == 'interop'
+        run: python tests/test_host_pipeline.py
       - name: Checkpoint envelope hardening
         if: matrix.suite == 'interop'
         run: python tests/test_host_checkpoint.py
