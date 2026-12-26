@@ -11,7 +11,8 @@ from bench_runtime import ROOT, stats, proc_memory
 
 
 async def run(args):
-    host = AsyncHost(agents=args.agents, capacity=args.capacity,
+    host = AsyncHost(cols=args.cols, rows=args.rows, seed=args.seed, agents=args.agents,
+                     budget=args.budget, expanded=args.expanded, capacity=args.capacity,
                      lua=args.lua, node=args.node, timeout=args.timeout, execution=args.execution)
     start = time.perf_counter()
     await host.start()
@@ -109,6 +110,7 @@ async def run(args):
         assert host.plan_transfers == args.events+1
         assert all(len(v) == args.events for v in event_stages.values())
         report = {"schema":1, "result":"pass", "execution":args.execution,
+                  "profile": {k:host.config[k] for k in ("cols","rows","seed","agents","budget","expanded")},
                   "event_stage_ms":{k:stats(v,"cpu" if k.endswith("_cpu") else "wall") for k,v in event_stages.items()}, "startup_seconds":round(startup,3),
                   "elapsed_seconds":round(elapsed,3), "revision":frame.revision,
                   "world_fingerprint":frame.world_fingerprint,
@@ -145,6 +147,11 @@ def main():
     p.add_argument("--execution",choices=("pipeline","reference"),default="pipeline")
     p.add_argument("--events",type=int,default=6)
     p.add_argument("--agents",type=int,default=30)
+    p.add_argument("--cols",type=int,default=6)
+    p.add_argument("--rows",type=int,default=5)
+    p.add_argument("--seed",type=int,default=7301)
+    p.add_argument("--budget",type=int,default=3)
+    p.add_argument("--expanded",type=int,default=2)
     p.add_argument("--capacity",type=int,default=4)
     p.add_argument("--event-interval",type=float,default=.3)
     p.add_argument("--cognition-hz",type=float,default=4)
@@ -157,6 +164,9 @@ def main():
     args=p.parse_args()
     if not 1<=args.events<=60 or not 1<=args.agents<=256 or not 3<=args.capacity<=64:
         p.error("events 1..60, agents 1..256, capacity 3..64")
+    if not (2<=args.cols<=12 and 2<=args.rows<=12 and 0<=args.seed<=2**31-1
+            and 1<=args.budget<=144 and 0<=args.expanded<=args.cols*args.rows):
+        p.error("cols/rows 2..12, seed 0..2^31-1, budget 1..144, expanded 0..cols*rows")
     for name in ("event_interval","cognition_hz","plan_hz","ui_hz"):
         if not .01<=getattr(args,name)<=120:
             p.error(name+" must be between .01 and 120")

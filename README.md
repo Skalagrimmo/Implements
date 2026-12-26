@@ -55,3 +55,19 @@ python tools/bench_checkpoint.py
 ```
 
 An explicit, checksummed atomic checkpoint stores the authoritative PixelGen state and both resident engine snapshots at a common revision. The benchmark restores in a new host, compares complete continuation snapshots byte-for-byte, and rejects corrupt or mismatched saves. `--strict` also tests inconsistent engine snapshots with recomputed checksums. The default report is `reports/host-checkpoint.json`. See [checkpoint guide](docs/ASYNC_HOST_UK.md#узгоджені-збереження).
+
+
+### Fixed-work scaling benchmark (NPC count and world size)
+
+```sh
+python tools/bench_scale.py --verify-restore
+python tools/bench_scale.py --axis world --report reports/scale-world.json
+```
+
+The NPC preset keeps the 6×5 world fixed and tests 30, 100, 200 real EBE
+agents. The world preset holds the NPC count at 100 and tests 6×5, 8×6,
+10×8 worlds. Each profile runs the same fixed command schedule, tests a
+bounded FIFO burst, saves and validates the actual agent/cluster counts.
+Optional exact continuation applies to the final requested profile.
+Repeat `--profile COLSxROWS:AGENTS` to customize the matrix. See
+[scaling guide](docs/SCALING_UK.md).

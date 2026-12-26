@@ -65,6 +65,9 @@ jobs:
       - name: Exact host checkpoint continuation
         if: matrix.suite == 'interop'
         run: python tools/bench_checkpoint.py --strict --report reports/host-checkpoint-ci.json
+      - name: Fixed-work scaling and exact large-profile continuation
+        if: matrix.suite == 'interop'
+        run: python tools/bench_scale.py --profile 6x5:30 --profile 8x6:100 --profile 6x5:200 --events 2 --verify-restore --report reports/scale-ci.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
