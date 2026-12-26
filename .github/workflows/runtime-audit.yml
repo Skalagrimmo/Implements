@@ -56,6 +56,12 @@ jobs:
       - name: Live host heartbeat benchmark
         if: matrix.suite == 'interop'
         run: python tools/bench_host.py --events 3 --report reports/host-benchmark-ci.json
+      - name: Checkpoint envelope hardening
+        if: matrix.suite == 'interop'
+        run: python tests/test_host_checkpoint.py
+      - name: Exact host checkpoint continuation
+        if: matrix.suite == 'interop'
+        run: python tools/bench_checkpoint.py --strict --report reports/host-checkpoint-ci.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

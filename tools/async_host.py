@@ -40,8 +40,10 @@ class Frame:
     territories: tuple[str, ...]
 
     @classmethod
-    def from_reply(cls, reply):
+    def from_reply(cls, reply, previous=None):
         data = dict(reply)
+        if "plan_json" not in data and previous is not None:
+            data["plan_json"] = previous.plan_json
         data["fronts"] = tuple(data["fronts"])
         data["territories"] = tuple(data["territories"])
         return cls(**data)
@@ -49,7 +51,7 @@ class Frame:
 
 class AsyncHost:
     def __init__(self, *, cols=6, rows=5, seed=7301, agents=30, budget=3,
-                 expanded=2, capacity=4, timeout=120, lua=None, node="node"):
+                 expanded=2, capacity=4, timeout=120, lua=None, node="node", restore_from=None):
         for name, value, lo, hi in (
             ("cols", cols, 2, 12), ("rows", rows, 2, 12),
             ("seed", seed, 0, 2**31-1), ("agents", agents, 1, 256),
@@ -60,12 +62,16 @@ class AsyncHost:
                 raise ValueError(f"{name} must be in {lo}..{hi}")
         self.config = dict(op="init", cols=cols, rows=rows, seed=seed, agents=agents,
                            budget=budget, expanded=expanded, lua=lua, node=node)
+        if restore_from is not None:
+            self.config["restore_from"] = os.path.abspath(os.fspath(restore_from))
         self.capacity = capacity
         self.timeout = timeout
         self.latest: Frame | None = None
         self.failure: HostError | None = None
         self.pending = 0
         self.max_pending = 0
+        self.plan_transfers = 0
+        self.plan_payload_bytes = 0
         self._queue = asyncio.Queue(maxsize=capacity)
         self._process = None
         self._task = None
@@ -102,8 +108,12 @@ class AsyncHost:
                 env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
             result = await self._exchange(self._encode(self.config))
             self.latest = Frame.from_reply(result["frame"])
-            if self.latest.revision != 0 or self.latest.sequence != 0:
+            self.plan_transfers = 1
+            self.plan_payload_bytes = len(self.latest.plan_json.encode("utf-8"))
+            if self.config.get("restore_from") is None and (self.latest.revision != 0 or self.latest.sequence != 0):
                 raise HostError("invalid initial revision")
+            if not (0 <= self.latest.revision <= self.latest.sequence):
+                raise HostError("invalid restored revision")
             self._task = asyncio.create_task(self._dispatch())
             return self.latest
         except BaseException:
@@ -141,13 +151,19 @@ class AsyncHost:
     def plan(self):
         return self._submit({"op": "plan"})
 
+    def checkpoint(self, path):
+        """Atomically save after prior accepted commands; returns a frame Future."""
+        return self._submit({"op": "checkpoint", "path": os.path.abspath(os.fspath(path))})
+
     async def _dispatch(self):
         while True:
             op, payload, future = await self._queue.get()
             try:
                 result = await self._exchange(payload)
-                frame = Frame.from_reply(result["frame"])
                 previous = self.latest
+                if op == "event" and "plan_json" not in result["frame"]:
+                    raise HostError("authoritative event lacks its new plan")
+                frame = Frame.from_reply(result["frame"], previous)
                 if (frame.sequence != previous.sequence + 1 or
                     frame.revision != previous.revision + int(op == "event") or
                     frame.world_fingerprint != previous.world_fingerprint or
@@ -155,6 +171,9 @@ class AsyncHost:
                     (op != "cognition" and frame.ebe_tick != previous.ebe_tick) or
                     (op == "cognition" and frame.ebe_tick <= previous.ebe_tick)):
                     raise HostError("incoherent frame from coordinator")
+                if "plan_json" in result["frame"]:
+                    self.plan_transfers += 1
+                    self.plan_payload_bytes += len(frame.plan_json.encode("utf-8"))
                 self.latest = frame
                 if not future.done():
                     future.set_result(frame)

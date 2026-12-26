@@ -46,4 +46,12 @@ The bounded default is a real 6×5 PixelGen world, 12 authoritative revisions, 3
 python tools/bench_host.py
 ```
 
-A bounded local FIFO, resident PixelGen/EBE/FPE processes, revision-consistent published plans, and a synthetic 60 Hz UI heartbeat. See [host architecture and Termux test](docs/ASYNC_HOST_UK.md). No GPU renderer or crash recovery yet.
+A bounded local FIFO, resident PixelGen/EBE/FPE processes, revision-consistent published plans, and a synthetic 60 Hz UI heartbeat. See [host architecture and Termux test](docs/ASYNC_HOST_UK.md). No GPU renderer or automatic crash recovery yet.
+
+### Coherent host checkpoint benchmark
+
+```sh
+python tools/bench_checkpoint.py
+```
+
+An explicit, checksummed atomic checkpoint stores the authoritative PixelGen state and both resident engine snapshots at a common revision. The benchmark restores in a new host, compares complete continuation snapshots byte-for-byte, and rejects corrupt or mismatched saves. `--strict` also tests inconsistent engine snapshots with recomputed checksums. The default report is `reports/host-checkpoint.json`. See [checkpoint guide](docs/ASYNC_HOST_UK.md#узгоджені-збереження).

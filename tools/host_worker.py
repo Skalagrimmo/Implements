@@ -9,10 +9,11 @@ import shutil
 import subprocess
 import sys
 
-from bench_runtime import ROOT, PX, EBE, FPE, resolve_lua
+from bench_runtime import ROOT, EBE, FPE, resolve_lua
+from host_checkpoint import CONFIG_KEYS, MAX_BYTES, decode, read_checkpoint, write_checkpoint
 from pixelgen.runtime_api import (apply_event, ebe_runtime_bundle, export_lua,
                                   generate_semantic_world, initialize_state,
-                                  load_runtime_profile, world_fingerprint)
+                                  load_runtime_profile, replay_events, world_fingerprint)
 from pixelgen.serialization import to_plain
 from fpe.bridge import build_projection, write_json
 
@@ -69,6 +70,8 @@ class Coordinator:
     def __init__(self, directory):
         self.bundle_path = str(directory / "bundle.lua")
         self.projection_path = str(directory / "projection.json")
+        self.ebe_save = directory / "ebe-snapshot.json"
+        self.fpe_save = directory / "fpe-snapshot.json"
         self.ebe = self.fpe = None
         self.world = None
         self.sequence = 0
@@ -80,7 +83,7 @@ class Coordinator:
         projection = build_projection(self.plain_world, to_plain(state))
         write_json(projection, self.projection_path)
 
-    def frame(self):
+    def frame(self, include_plan=False):
         revision = self.state["clock"]["revision"]
         if not (self.ep["revision"] == self.fp["revision"] == revision):
             raise RuntimeError("inconsistent engine revisions")
@@ -88,7 +91,8 @@ class Coordinator:
                 "world_fingerprint": self.world_fp,
                 "ebe_tick": self.ep["tick"], "ebe_delivered": self.ep["delivered"],
                 "ebe_memories": self.ep["memories"], "fpe_tick": self.fp["tick"],
-                "fpe_updates": self.fp["updates"], "plan_json": self.fp["plan_json"],
+                "fpe_updates": self.fp["updates"],
+                **({"plan_json": self.fp["plan_json"]} if include_plan else {}),
                 "coordinator_rss_kib": rss_kib(os.getpid()),
                 "ebe_rss_kib": rss_kib(self.ebe.proc.pid),
                 "fpe_rss_kib": rss_kib(self.fpe.proc.pid),
@@ -102,18 +106,62 @@ class Coordinator:
         node = shutil.which(c["node"])
         if not node:
             raise RuntimeError("Node.js not found")
+        self.config = {k: c[k] for k in CONFIG_KEYS}
+        saved = read_checkpoint(c["restore_from"]) if c.get("restore_from") else None
+        if saved is not None and saved["config"] != self.config:
+            raise ValueError("checkpoint config does not match host configuration")
         self.world = generate_semantic_world(load_runtime_profile(), c["seed"], c["cols"], c["rows"])
         self.plain_world = to_plain(self.world)
-        self.state = initialize_state(self.world)
         self.world_fp = world_fingerprint(self.world)
+        if saved is None:
+            self.state = initialize_state(self.world)
+        else:
+            if saved["world_fingerprint"] != self.world_fp:
+                raise ValueError("checkpoint world fingerprint mismatch")
+            self.state = replay_events(self.world, saved["state"]["event_log"])
+            if to_plain(self.state) != saved["state"] or self.state["clock"]["revision"] != saved["revision"]:
+                raise ValueError("checkpoint PixelGen replay mismatch")
+            self.sequence = saved["sequence"]
         self.prepare(self.state, 0)
         self.ebe = Resident([lua, str(ROOT / "tools/host_ebe.lua"), str(EBE)])
         self.fpe = Resident([node, str(ROOT / "tools/host_fpe.js"), str(FPE)])
-        self.ep = self.ebe.request({"op": "init", "path": self.bundle_path,
-                                   **{k: c[k] for k in ("cols", "rows", "agents", "seed")}})
-        self.fp = self.fpe.request({"op": "init", "path": self.projection_path,
-                                   **{k: c[k] for k in ("budget", "expanded")}})
-        return self.frame()
+        if saved is None:
+            self.ep = self.ebe.request({"op": "init", "path": self.bundle_path,
+                                       **{k: c[k] for k in ("cols", "rows", "agents", "seed")}})
+            self.fp = self.fpe.request({"op": "init", "path": self.projection_path,
+                                       **{k: c[k] for k in ("budget", "expanded")}})
+        else:
+            self.ebe_save.write_text(saved["ebe_snapshot"],encoding="utf-8")
+            write_json(saved["fpe_snapshot"],self.fpe_save)
+            self.ep = self.ebe.request({"op": "restore", "path": str(self.ebe_save),
+                                       "bundle": self.bundle_path, "revision": saved["revision"],
+                                       "delivered": saved["ebe_delivered"], "seed": c["seed"],
+                                       "agents": c["agents"]})
+            self.fp = self.fpe.request({"op": "restore", "path": str(self.fpe_save),
+                                       "projection": self.projection_path, "budget": c["budget"],
+                                       "updates": saved["fpe_updates"]})
+        return self.frame(include_plan=True)
+
+    @staticmethod
+    def read_snapshot(path):
+        with path.open("rb") as stream:
+            data = stream.read(MAX_BYTES+1)
+        if len(data) > MAX_BYTES:
+            raise ValueError("engine snapshot is too large")
+        return data.decode("utf-8")
+
+    def checkpoint(self, path):
+        # The FIFO is at a complete command boundary and only this process can
+        # mutate any runtime. All three snapshots refer to the same revision.
+        self.ep = self.ebe.request({"op":"checkpoint","path":str(self.ebe_save)})
+        self.fp = self.fpe.request({"op":"checkpoint","path":str(self.fpe_save)})
+        self.frame()  # verify revision agreement before replacing the save
+        payload = {"config":self.config,"world_fingerprint":self.world_fp,
+                   "sequence":self.sequence+1,"revision":self.state["clock"]["revision"],
+                   "state":to_plain(self.state),"ebe_snapshot":self.read_snapshot(self.ebe_save),
+                   "fpe_snapshot":decode(self.read_snapshot(self.fpe_save)),
+                   "ebe_delivered":self.ep["delivered"],"fpe_updates":self.fp["updates"]}
+        write_checkpoint(path,payload)
 
     def run(self, c):
         op = c["op"]
@@ -134,10 +182,12 @@ class Coordinator:
             self.ep = self.ebe.request({"op": op, "hours": c["hours"]})
         elif op == "plan":
             self.fp = self.fpe.request({"op": op})
+        elif op == "checkpoint":
+            self.checkpoint(c["path"])
         else:
             raise RuntimeError("unknown host command")
         self.sequence += 1
-        return self.frame()
+        return self.frame(include_plan=op=="event")
 
     def close(self, graceful=False):
         for resident in (self.fpe, self.ebe):

@@ -2,6 +2,7 @@
 local root=assert(arg[1])
 package.path=root.."/?.lua;"..root.."/?/init.lua;"..package.path
 local EBE=require("ebe")
+local Util=require("ebe.util")
 local rt,revision,delivered
 local function result()
   local s=rt:summary()
@@ -20,6 +21,28 @@ local function run(c)
     assert(bundle.source.state_revision==0)
     rt:ingest_pixelgen(bundle)
     revision,delivered=0,0
+  elseif c.op=="restore" then
+    assert(not rt)
+    local file=assert(io.open(c.path,"rb"))
+    local encoded=file:read("*a"); file:close()
+    rt=EBE.Runtime.restore(EBE.Snapshot.from_json(encoded))
+    assert(EBE.Snapshot.to_json(rt:snapshot())==encoded,"EBE snapshot restore is not exact")
+    local bundle=EBE.PixelGenV080.load_file(c.bundle)
+    revision=c.revision
+    delivered=c.delivered
+    assert(rt.seed==c.seed and rt:summary().agents==c.agents,"EBE config mismatch")
+    assert(bundle.source.state_revision==revision and bundle.source.since_revision==0)
+    assert(Util.canonical(rt.external_events)==Util.canonical(bundle.events),"EBE event provenance mismatch")
+    assert(#rt.delivery_log==delivered,"EBE delivery counter mismatch")
+    local expected={}
+    for _,obs in ipairs(bundle.observations) do expected[obs.id]=true end
+    for id in pairs(rt.available_observations) do assert(expected[id],"unexpected EBE observation"); expected[id]=nil end
+    assert(next(expected)==nil,"missing EBE observation")
+  elseif c.op=="checkpoint" then
+    local snapshot=rt:snapshot()
+    EBE.PersistenceContract.assert_snapshot(snapshot)
+    local file=assert(io.open(c.path,"wb"))
+    assert(file:write(EBE.Snapshot.to_json(snapshot))); assert(file:close())
   elseif c.op=="event" then
     local bundle=EBE.PixelGenV080.load_file(c.path)
     assert(bundle.source.state_revision==revision+1 and bundle.source.since_revision==revision)

@@ -101,6 +101,7 @@ async def run(args):
         assert frame.ebe_delivered > 0, "no evidence delivered; use more agents"
         assert frame.fpe_tick == counts["plan"]-1
         assert frame.ebe_tick == counts["cognition"]*.25
+        assert host.plan_transfers == args.events+1
         report = {"schema":1, "result":"pass", "startup_seconds":round(startup,3),
                   "elapsed_seconds":round(elapsed,3), "revision":frame.revision,
                   "world_fingerprint":frame.world_fingerprint,
@@ -111,12 +112,14 @@ async def run(args):
                   "heartbeat_interval_ms":stats(ui_intervals,"wall") if ui_intervals else None,
                   "submit_to_observe_ms":{k:stats(v,"wall") for k,v in latencies.items() if v},
                   "plan_bytes":len(frame.plan_json.encode("utf-8")),
+                  "plan_transfers":host.plan_transfers,
+                  "plan_payload_bytes":host.plan_payload_bytes,
                   "memory_peak_sampled":rss_peak,
                   "limitations":["Synthetic UI heartbeat, no graphics, GPU, or actual FPS.",
                                  "Periodic commands wait in FIFO behind authoritative events.",
                                  "Reported command latency includes queueing, worker IPC and polling.",
                                  "RSS sums sampled at completed commands may double-count shared pages and miss transient peaks.",
-                                 "No crash recovery or durable game save in this prototype."]}
+                                 "This benchmark does not exercise checkpoint/restore or graphics."]}
         args.report.parent.mkdir(parents=True,exist_ok=True)
         args.report.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
         print("HOST PASS | revision",frame.revision,"|",round(elapsed,3),"s | max pending",host.max_pending)
