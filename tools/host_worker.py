@@ -161,6 +161,8 @@ class Coordinator:
             "projection": (projected-bundled)*1000,
             "handoff_wait": (done-projected)*1000,
             "total": (done-start)*1000,
+            **self.ep["event_timing_ms"],
+            **self.fp["event_timing_ms"],
         }
 
     def frame(self, include_plan=False):

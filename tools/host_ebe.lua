@@ -44,11 +44,19 @@ local function run(c)
     local file=assert(io.open(c.path,"wb"))
     assert(file:write(EBE.Snapshot.to_json(snapshot))); assert(file:close())
   elseif c.op=="event" then
+    local t0=os.clock()
     local bundle=EBE.PixelGenV080.load_file(c.path)
     assert(bundle.source.state_revision==revision+1 and bundle.source.since_revision==revision)
+    local t1=os.clock()
     assert(rt:ingest_pixelgen(bundle).events==1,"expected one new event")
+    local t2=os.clock()
     delivered=delivered+rt:assign_local_observations()
+    local t3=os.clock()
     revision=revision+1
+    local reply=result()
+    reply.event_timing_ms={ebe_load_cpu=(t1-t0)*1000,ebe_ingest_cpu=(t2-t1)*1000,
+                           ebe_assign_cpu=(t3-t2)*1000}
+    return reply
   elseif c.op=="cognition" then
     rt:advance(c.hours)
   elseif c.op=="close" then

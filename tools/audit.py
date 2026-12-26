@@ -126,7 +126,7 @@ def main():
                     if not full and name in ("test_cross_runtime_fingerprint.py", "test_fresh_process_determinism.py"):
                         continue
                     run("FPE/" + name, [py, "tests/" + name], FPE)
-                tests = ["test_web_core.js", "test_scheduler.js", "test_handoff.js", "test_public_api.js", "test_action_requests.js", "test_persistence.js", "test_rc_hardening.js", "test_v100_promotion.js"]
+                tests = ["test_web_core.js", "test_scheduler.js", "test_handoff.js", "test_public_api.js", "test_action_requests.js", "test_persistence.js", "test_rc_hardening.js", "test_v100_promotion.js", "test_owned_projection.js"]
                 if full:
                     tests += ["fuzz_hierarchy.js", "fuzz_persistence.js", "fuzz_corruption.js", "stress_persistence.js", "stress_large_world.js"]
                 for name in tests:

@@ -1,7 +1,10 @@
 "use strict";
 const FPE06 = (() => {
   const GLYPHS = ['#','%','&','8','@','+','=','-',':','.','/','\\'];
-  const VERIFIED_PROJECTIONS=new WeakSet();
+  const VERIFIED_PROJECTIONS=new WeakSet(),OWNED_PROJECTIONS=new WeakSet();
+  // Use the synchronous native SHA-256 implementation on Node/Termux. Browser
+  // and non-Node CommonJS hosts keep the portable implementation below.
+  const nativeHash=(()=>{if(typeof module==='undefined'||!module.exports||typeof require!=='function')return null;try{return require('node:crypto').createHash;}catch{return null;}})();
   function deepFreeze(value,seen=new WeakSet()){if(!value||typeof value!=='object'||seen.has(value))return value;seen.add(value);for(const k of Object.keys(value))deepFreeze(value[k],seen);return Object.freeze(value);}
   function isDeepFrozen(value,seen=new WeakSet()){if(!value||typeof value!=='object'||seen.has(value))return true;if(!Object.isFrozen(value))return false;seen.add(value);return Object.keys(value).every(k=>isDeepFrozen(value[k],seen));}
   function assertJsonData(value,path='projection',seen=new WeakSet(),depth=0){
@@ -35,6 +38,20 @@ const FPE06 = (() => {
     return Uint8Array.from(out);
   }
   function sha256(text){
+    if(nativeHash&&typeof text==='string'){
+      // Node's UTF-8 encoder replaces lone surrogates; the old portable
+      // implementation rejects them. Retain that behavior explicitly.
+      if(typeof text.isWellFormed==='function'){
+        if(!text.isWellFormed())throw new Error('invalid unpaired UTF-16 surrogate');
+      }else{
+        for(let i=0;i<text.length;i++){
+          const cp=text.charCodeAt(i);
+          if(cp>=0xd800&&cp<=0xdbff){const lo=text.charCodeAt(++i);if(!(lo>=0xdc00&&lo<=0xdfff))throw new Error('invalid unpaired UTF-16 surrogate');}
+          else if(cp>=0xdc00&&cp<=0xdfff)throw new Error('invalid unpaired UTF-16 surrogate');
+        }
+      }
+      return nativeHash('sha256').update(text,'utf8').digest('hex');
+    }
     const bytes=utf8Bytes(text),K=new Uint32Array([
       0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
       0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -138,6 +155,18 @@ const FPE06 = (() => {
     if(isDeepFrozen(p))VERIFIED_PROJECTIONS.add(p);
     return p;
   }
+  // Never trust a caller's existing frozen object as owned: the cache only
+  // contains detached plain JSON objects created by this function. Validate
+  // both the boundary object and the detached copy before sharing it with the
+  // runtime/scheduler. Sharing cannot bypass validation of new input.
+  function ownProjection(input){
+    if(input&&typeof input==='object'&&OWNED_PROJECTIONS.has(input))return input;
+    assertProjection(input);
+    const owned=deepFreeze(JSON.parse(JSON.stringify(input)));
+    assertProjection(owned);
+    OWNED_PROJECTIONS.add(owned);
+    return owned;
+  }
   function sectorKey(sx,sy){return `${sx},${sy}`;}
   function sectorCenter(p,sx,sy){const [cols,rows]=p.source.dimensions,spacing=p.layout.sector_spacing;return {x:(sx-(cols-1)/2)*spacing,y:3,z:(sy-(rows-1)/2)*spacing};}
   function makeStraightBud(center,size){
@@ -176,6 +205,6 @@ const FPE06 = (() => {
     const counts={cluster_proxy:0,bud_proxy:0,geometry:0,nodes:0,edges:0};for(const item of items){counts[item.kind]++;if(item.kind==="geometry"){counts.nodes+=item.bud.nodes.length;counts.edges+=item.bud.edges.length;}}return {state:s,items,counts};
   }
   function viewStateFingerprint(projection,state){const s=normalizeViewState(projection,state);return `fpe-view-v1:${hash32(JSON.stringify(s)).toString(16).padStart(8,'0')}`;}
-  return {GLYPHS,hash32,rand01,sha256,projectionFingerprint,deepFreeze,assertProjection,sectorKey,sectorCenter,buildGeometryPlan,emptyViewState,normalizeViewState,toggleCluster,toggleBud,buildHierarchyPlan,viewStateFingerprint};
+  return {GLYPHS,hash32,rand01,sha256,projectionFingerprint,deepFreeze,assertProjection,ownProjection,sectorKey,sectorCenter,buildGeometryPlan,emptyViewState,normalizeViewState,toggleCluster,toggleBud,buildHierarchyPlan,viewStateFingerprint};
 })();
 if(typeof module!=="undefined"&&module.exports)module.exports=FPE06;

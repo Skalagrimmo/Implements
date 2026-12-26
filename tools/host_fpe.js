@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const readline=require('node:readline');
+const {performance}=require('node:perf_hooks');
 const FPE=require(path.resolve(process.argv[2],'web/fpe.js'));
 let rt, revision=0, tick=-1, updates=0, budget;
 const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
@@ -36,12 +37,16 @@ function run(c){
   }else if(c.op==='checkpoint'){
     fs.writeFileSync(c.path,JSON.stringify(rt.serialize()),'utf8');
   }else if(c.op==='event'){
+    const t0=performance.now();
     const p=read(c.path);
     assert.equal(p.source.state_revision,revision+1);
-    const view=rt.getView();
+    const view=rt.getView(), t1=performance.now();
     assert.deepEqual(rt.accept(p),{changed:true,revision:revision+1});
     assert.deepEqual(rt.getView(),view);
     revision++;
+    const t2=performance.now(), reply=result(true), t3=performance.now();
+    reply.event_timing_ms={fpe_read:t1-t0,fpe_accept:t2-t1,fpe_plan:t3-t2};
+    return reply;
   }else if(c.op==='plan'){
     const step=rt.step(++tick);
     assert(step.updates.length<=budget);
@@ -50,7 +55,7 @@ function run(c){
     return {closed:true};
   }else throw Error('unknown FPE command');
   // getPlan depends only on the accepted projection and view, not step's clock.
-  return result(c.op==='init'||c.op==='restore'||c.op==='event');
+  return result(c.op==='init'||c.op==='restore');
 }
 (async()=>{
   const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity});

@@ -69,7 +69,9 @@ async def run_trace(mode, save):
                 frames.append(semantic(frame))
             rev, timing=host.last_event_timing
             assert rev==i+1
-            assert set(dict(timing))=={"apply","bundle","projection","handoff_wait","total"}
+            assert set(dict(timing))=={"apply","bundle","projection","handoff_wait","total",
+                                       "fpe_read","fpe_accept","fpe_plan","ebe_load_cpu",
+                                       "ebe_ingest_cpu","ebe_assign_cpu"}
             assert all(v>=0 for _,v in timing)
         final=await host.checkpoint(save)
         frames.append(semantic(final))

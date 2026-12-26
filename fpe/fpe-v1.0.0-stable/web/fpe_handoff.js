@@ -8,7 +8,12 @@ const FPEHandoff08=(()=>{
   }
   function prepare(current,incoming,view){
     C.assertProjection(incoming);
-    const next=JSON.parse(JSON.stringify(incoming));
+    return compare(current,JSON.parse(JSON.stringify(incoming)),view);
+  }
+  function prepareOwned(current,incoming,view){
+    return compare(current,C.ownProjection(incoming),view);
+  }
+  function compare(current,next,view){
     if(current){
       C.assertProjection(current);
       const a=current.source,b=next.source;
@@ -21,6 +26,6 @@ const FPEHandoff08=(()=>{
     }
     return {projection:next,viewState:C.normalizeViewState(next,view),changed:true};
   }
-  return {prepare};
+  return {prepare,prepareOwned};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=FPEHandoff08;

@@ -109,7 +109,7 @@ async def run(args):
         assert host.plan_transfers == args.events+1
         assert all(len(v) == args.events for v in event_stages.values())
         report = {"schema":1, "result":"pass", "execution":args.execution,
-                  "event_stage_ms":{k:stats(v,"wall") for k,v in event_stages.items()}, "startup_seconds":round(startup,3),
+                  "event_stage_ms":{k:stats(v,"cpu" if k.endswith("_cpu") else "wall") for k,v in event_stages.items()}, "startup_seconds":round(startup,3),
                   "elapsed_seconds":round(elapsed,3), "revision":frame.revision,
                   "world_fingerprint":frame.world_fingerprint,
                   "command_counts":counts, "ebe_delivered":frame.ebe_delivered,
