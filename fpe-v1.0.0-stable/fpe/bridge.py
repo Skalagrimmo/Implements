@@ -6,7 +6,6 @@ compact deterministic local-cluster plan suitable for FPE renderers.
 """
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import math
@@ -59,19 +58,23 @@ def pixelgen_world_fingerprint(world: dict[str, Any]) -> str:
     release/schema labels and visual/progression diagnostics do not define the
     semantic world identity.
     """
-    data = copy.deepcopy(world)
+    # JSON serialization is read-only; copy just the dictionaries whose
+    # keys are removed, not every nested sector/bud/scene.
+    data = dict(world)
     for key in _VOLATILE_PIXELGEN_TOP_LEVEL:
         data.pop(key, None)
     data.pop("generator", None)
     data.pop("schema_versions", None)
     gameplay = data.get("gameplay")
     if isinstance(gameplay, dict):
+        gameplay = dict(gameplay)
         gameplay.pop("generator_version", None)
+        data["gameplay"] = gameplay
     return hashlib.sha256(_canonical_bytes(data)).hexdigest()
 
 
 def projection_fingerprint(projection: dict[str, Any]) -> str:
-    data = copy.deepcopy(projection)
+    data = dict(projection)
     data.pop("projection_fingerprint", None)
     return hashlib.sha256(_canonical_bytes(data)).hexdigest()
 
@@ -118,7 +121,7 @@ def _state_maps(state: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     return territories, fronts
 
 
-def _validate_source_identity(world: dict[str, Any], state: dict[str, Any]) -> str:
+def _validate_source_identity(world: dict[str, Any], state: dict[str, Any], owned_world_fingerprint=None) -> str:
     cols = _int(world.get("cols"), "world.cols", 1)
     rows = _int(world.get("rows"), "world.rows", 1)
     seed = _int(world.get("seed"), "world.seed")
@@ -130,7 +133,7 @@ def _validate_source_identity(world: dict[str, Any], state: dict[str, Any]) -> s
         raise BridgeError(f"state/world dimensions mismatch: {dims!r} != {[cols, rows]!r}")
     if src.get("seed") != seed:
         raise BridgeError("state/world seed mismatch")
-    actual_fp = pixelgen_world_fingerprint(world)
+    actual_fp = pixelgen_world_fingerprint(world) if owned_world_fingerprint is None else owned_world_fingerprint
     if src.get("fingerprint") != actual_fp:
         raise BridgeError("state.source_world fingerprint does not match world semantics")
     return actual_fp
@@ -269,9 +272,14 @@ def _sector_projection(
 
 
 def build_projection(world: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    return _build_projection(world, state)
+
+
+def _build_projection(world, state, owned_world_fingerprint=None):
+    # Private owned-world fast path; the public builder always hashes its input.
     if not isinstance(world, dict) or not isinstance(state, dict):
         raise BridgeError("world and state must be JSON objects")
-    world_fp = _validate_source_identity(world, state)
+    world_fp = _validate_source_identity(world, state, owned_world_fingerprint)
     cols = _int(world.get("cols"), "world.cols", 1)
     rows = _int(world.get("rows"), "world.rows", 1)
     seed = _int(world.get("seed"), "world.seed")

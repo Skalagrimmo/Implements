@@ -1,0 +1,35 @@
+'use strict';
+// The host, not FPE, accepts and applies PixelGen events. Verify revision handoff
+// and save/restore using projections of the same real EBE action.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, beforePath, afterPath] = process.argv.slice(2);
+if (!root || !afterPath) throw new Error('usage: node stack_roundtrip.js FPE_ROOT before.json after.json');
+const FPE = require(path.resolve(root, 'web/fpe.js'));
+const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
+const before = read(beforePath), after = read(afterPath);
+const revision = before.source.state_revision;
+assert.equal(after.source.state_revision, revision + 1);
+assert.equal(after.source.pixelgen_world_fingerprint, before.source.pixelgen_world_fingerprint);
+assert.notEqual(after.projection_fingerprint, before.projection_fingerprint);
+const r = FPE.create(before, {budget: 3});
+const cid = before.clusters[0].id;
+r.toggleCluster(cid);
+r.step(0);
+const view = r.getView();
+const originalProjection = r.getProjection();
+const intent = r.request('inspect', cid, {mode: 'local'});
+assert.equal(intent.source.state_revision, revision);
+assert.deepEqual(r.getProjection(), originalProjection);
+assert.deepEqual(r.accept(after), {changed: true, revision: revision + 1});
+assert.deepEqual(r.getView(), view);
+assert.deepEqual(r.accept(after), {changed: false, revision: revision + 1});
+assert.throws(() => r.accept(before), e => e.code === 'STALE_REVISION');
+assert.equal(r.request('inspect', cid).source.state_revision, revision + 1);
+const snap = JSON.parse(JSON.stringify(r.serialize()));
+const restored = FPE.restore(snap);
+assert.deepEqual(restored.serialize(), snap);
+for (let tick = 1; tick <= 8; tick++) assert.deepEqual(restored.step(tick), r.step(tick));
+assert.deepEqual(restored.serialize(), r.serialize());
+console.log('Three-engine roundtrip: PASS | FPE revision ' + revision + ' -> ' + (revision + 1) + ' | clusters=' + after.clusters.length + ' | budget=3 | restore exact');

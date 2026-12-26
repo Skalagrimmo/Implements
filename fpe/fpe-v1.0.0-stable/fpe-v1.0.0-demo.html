@@ -26,7 +26,10 @@ html,body{margin:0;overflow:hidden;background:#050508;color:#d8d8e6;font-family:
 "use strict";
 const FPE06 = (() => {
   const GLYPHS = ['#','%','&','8','@','+','=','-',':','.','/','\\'];
-  const VERIFIED_PROJECTIONS=new WeakSet();
+  const VERIFIED_PROJECTIONS=new WeakSet(),OWNED_PROJECTIONS=new WeakSet();
+  // Use the synchronous native SHA-256 implementation on Node/Termux. Browser
+  // and non-Node CommonJS hosts keep the portable implementation below.
+  const nativeHash=(()=>{if(typeof module==='undefined'||!module.exports||typeof require!=='function')return null;try{return require('node:crypto').createHash;}catch{return null;}})();
   function deepFreeze(value,seen=new WeakSet()){if(!value||typeof value!=='object'||seen.has(value))return value;seen.add(value);for(const k of Object.keys(value))deepFreeze(value[k],seen);return Object.freeze(value);}
   function isDeepFrozen(value,seen=new WeakSet()){if(!value||typeof value!=='object'||seen.has(value))return true;if(!Object.isFrozen(value))return false;seen.add(value);return Object.keys(value).every(k=>isDeepFrozen(value[k],seen));}
   function assertJsonData(value,path='projection',seen=new WeakSet(),depth=0){
@@ -60,6 +63,20 @@ const FPE06 = (() => {
     return Uint8Array.from(out);
   }
   function sha256(text){
+    if(nativeHash&&typeof text==='string'){
+      // Node's UTF-8 encoder replaces lone surrogates; the old portable
+      // implementation rejects them. Retain that behavior explicitly.
+      if(typeof text.isWellFormed==='function'){
+        if(!text.isWellFormed())throw new Error('invalid unpaired UTF-16 surrogate');
+      }else{
+        for(let i=0;i<text.length;i++){
+          const cp=text.charCodeAt(i);
+          if(cp>=0xd800&&cp<=0xdbff){const lo=text.charCodeAt(++i);if(!(lo>=0xdc00&&lo<=0xdfff))throw new Error('invalid unpaired UTF-16 surrogate');}
+          else if(cp>=0xdc00&&cp<=0xdfff)throw new Error('invalid unpaired UTF-16 surrogate');
+        }
+      }
+      return nativeHash('sha256').update(text,'utf8').digest('hex');
+    }
     const bytes=utf8Bytes(text),K=new Uint32Array([
       0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
       0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -163,6 +180,18 @@ const FPE06 = (() => {
     if(isDeepFrozen(p))VERIFIED_PROJECTIONS.add(p);
     return p;
   }
+  // Never trust a caller's existing frozen object as owned: the cache only
+  // contains detached plain JSON objects created by this function. Validate
+  // both the boundary object and the detached copy before sharing it with the
+  // runtime/scheduler. Sharing cannot bypass validation of new input.
+  function ownProjection(input){
+    if(input&&typeof input==='object'&&OWNED_PROJECTIONS.has(input))return input;
+    assertProjection(input);
+    const owned=deepFreeze(JSON.parse(JSON.stringify(input)));
+    assertProjection(owned);
+    OWNED_PROJECTIONS.add(owned);
+    return owned;
+  }
   function sectorKey(sx,sy){return `${sx},${sy}`;}
   function sectorCenter(p,sx,sy){const [cols,rows]=p.source.dimensions,spacing=p.layout.sector_spacing;return {x:(sx-(cols-1)/2)*spacing,y:3,z:(sy-(rows-1)/2)*spacing};}
   function makeStraightBud(center,size){
@@ -201,7 +230,7 @@ const FPE06 = (() => {
     const counts={cluster_proxy:0,bud_proxy:0,geometry:0,nodes:0,edges:0};for(const item of items){counts[item.kind]++;if(item.kind==="geometry"){counts.nodes+=item.bud.nodes.length;counts.edges+=item.bud.edges.length;}}return {state:s,items,counts};
   }
   function viewStateFingerprint(projection,state){const s=normalizeViewState(projection,state);return `fpe-view-v1:${hash32(JSON.stringify(s)).toString(16).padStart(8,'0')}`;}
-  return {GLYPHS,hash32,rand01,sha256,projectionFingerprint,deepFreeze,assertProjection,sectorKey,sectorCenter,buildGeometryPlan,emptyViewState,normalizeViewState,toggleCluster,toggleBud,buildHierarchyPlan,viewStateFingerprint};
+  return {GLYPHS,hash32,rand01,sha256,projectionFingerprint,deepFreeze,assertProjection,ownProjection,sectorKey,sectorCenter,buildGeometryPlan,emptyViewState,normalizeViewState,toggleCluster,toggleBud,buildHierarchyPlan,viewStateFingerprint};
 })();
 if(typeof module!=="undefined"&&module.exports)module.exports=FPE06;
 
@@ -216,7 +245,12 @@ const FPEHandoff08=(()=>{
   }
   function prepare(current,incoming,view){
     C.assertProjection(incoming);
-    const next=JSON.parse(JSON.stringify(incoming));
+    return compare(current,JSON.parse(JSON.stringify(incoming)),view);
+  }
+  function prepareOwned(current,incoming,view){
+    return compare(current,C.ownProjection(incoming),view);
+  }
+  function compare(current,next,view){
     if(current){
       C.assertProjection(current);
       const a=current.source,b=next.source;
@@ -229,7 +263,7 @@ const FPEHandoff08=(()=>{
     }
     return {projection:next,viewState:C.normalizeViewState(next,view),changed:true};
   }
-  return {prepare};
+  return {prepare,prepareOwned};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=FPEHandoff08;
 
@@ -276,11 +310,10 @@ const FPEScheduler07 = (() => {
     return {entries,lastTick:state.last_tick};
   }
   function create(projection, {budget=8,state=null}={}) {
-    Core.assertProjection(projection);
+    // Standalone callers still get a fully validated detached copy; the
+    // runtime's already owned projection is safe to share without re-cloning.
+    const p = Core.ownProjection(projection);
     integer(budget, 'budget', 1);
-    // Own an immutable detached copy; validation is cached only after a full
-    // deep freeze, so hot scheduler steps never re-hash mutable input.
-    const p = Core.deepFreeze(clone(projection));Core.assertProjection(p);
     let entries,lastTick;
     if(state===null){entries=expectedEntries(p);lastTick=-1;}
     else {const restored=restoreEntries(p,budget,state);entries=restored.entries;lastTick=restored.lastTick;}
@@ -328,7 +361,6 @@ const FPE=(()=>{
   const S=node?require('./fpe_scheduler'):FPEScheduler07;
   const VERSION='1.0.0',PROJECTION_SCHEMA='fpe.pixelgen_hierarchy/0.6.0',ACTION_SCHEMA='fpe.action_request/0.10.0',SNAPSHOT_SCHEMA='fpe.runtime_snapshot/0.11.0',RESTORE_VERSIONS=new Set(['0.11.0','0.12.0','1.0.0']);
   const clone=x=>JSON.parse(JSON.stringify(x));
-  const freezeProjection=p=>{C.deepFreeze(p);C.assertProjection(p);return p;};
   class FPEError extends Error {
     constructor(code,message){super(message);this.name='FPEError';this.code=code;}
   }
@@ -379,23 +411,23 @@ const FPE=(()=>{
     if(input.schema!==SNAPSHOT_SCHEMA||!RESTORE_VERSIONS.has(input.runtime_version))throw new FPEError('INVALID_SNAPSHOT','unsupported runtime snapshot schema or version');
     if(input.projection_schema!==PROJECTION_SCHEMA||input.action_request_schema!==ACTION_SCHEMA)throw new FPEError('INVALID_SNAPSHOT','snapshot contract mismatch');
     if(!input.options||typeof input.options!=='object'||Array.isArray(input.options)||!Number.isSafeInteger(input.options.budget)||input.options.budget<1)throw new FPEError('INVALID_SNAPSHOT','invalid snapshot options');
-    call('INVALID_SNAPSHOT',()=>C.assertProjection(input.projection));
+    const owned=call('INVALID_SNAPSHOT',()=>C.ownProjection(input.projection));
     assertViewShape(input.view,'INVALID_SNAPSHOT');
-    const normalized=call('INVALID_SNAPSHOT',()=>C.normalizeViewState(input.projection,input.view));
+    const normalized=call('INVALID_SNAPSHOT',()=>C.normalizeViewState(owned,input.view));
     if(canonical(normalized)!==canonical(input.view))throw new FPEError('INVALID_SNAPSHOT','snapshot view is not canonical for its projection');
     if(!input.clock||typeof input.clock!=='object'||Array.isArray(input.clock)||!Number.isSafeInteger(input.clock.last_tick)||input.clock.last_tick < -1 || input.clock.last_tick > Number.MAX_SAFE_INTEGER-16)throw new FPEError('INVALID_SNAPSHOT','invalid runtime clock');
     if(!input.scheduler||typeof input.scheduler!=='object'||Array.isArray(input.scheduler))throw new FPEError('INVALID_SNAPSHOT','missing scheduler state');
     if(!Number.isSafeInteger(input.scheduler.last_tick)||input.scheduler.last_tick>input.clock.last_tick)throw new FPEError('INVALID_SNAPSHOT','scheduler clock is ahead of runtime clock');
     if(input.scheduler.last_tick!==-1&&input.scheduler.last_tick!==input.clock.last_tick)throw new FPEError('INVALID_SNAPSHOT','scheduler/runtime clocks describe an impossible runtime state');
-    call('INVALID_SNAPSHOT',()=>S.create(input.projection,{budget:input.options.budget,state:input.scheduler}));
+    call('INVALID_SNAPSHOT',()=>S.create(owned,{budget:input.options.budget,state:input.scheduler}));
     if(!input.request_context||typeof input.request_context!=='object'||Array.isArray(input.request_context)||input.request_context.action_request_schema!==ACTION_SCHEMA)throw new FPEError('INVALID_SNAPSHOT','invalid request context');
     if(canonical(input.request_context.source)!==canonical(requestSource(input.projection)))throw new FPEError('INVALID_SNAPSHOT','request context does not match projection source');
-    return clone(input);
+    const snapshot=clone(input);snapshot.projection=owned;return snapshot;
   }
   function createRuntime(initial,options={},restored=null){
     const {budget}=validateOptions(options);
-    let projection=call(restored?'INVALID_SNAPSHOT':'INVALID_PROJECTION',()=>freezeProjection(H.prepare(null,initial,{}).projection));
-    let view,scheduler,lastTick;
+    let projection=call(restored?'INVALID_SNAPSHOT':'INVALID_PROJECTION',()=>H.prepareOwned(null,initial,{}).projection);
+    let view,scheduler,lastTick,planCache=null;
     if(restored){
       view=clone(restored.view);
       scheduler=call('INVALID_SNAPSHOT',()=>S.create(projection,{budget,state:restored.scheduler}));
@@ -404,30 +436,30 @@ const FPE=(()=>{
       view=C.emptyViewState();scheduler=S.create(projection,{budget});lastTick=-1;
     }
     function accept(incoming){
-      call('INVALID_PROJECTION',()=>C.assertProjection(incoming));
-      const a=projection.source,b=incoming.source;
+      const owned=call('INVALID_PROJECTION',()=>C.ownProjection(incoming));
+      const a=projection.source,b=owned.source;
       if(a.seed!==b.seed||a.pixelgen_world_fingerprint!==b.pixelgen_world_fingerprint||JSON.stringify(a.dimensions)!==JSON.stringify(b.dimensions))throw new FPEError('FOREIGN_WORLD','create a new runtime for another world');
       if(b.state_revision<a.state_revision||b.state_tick<a.state_tick)throw new FPEError('STALE_REVISION','revision or tick moved backward');
-      const next=call('REVISION_CONFLICT',()=>H.prepare(projection,incoming,view));
+      const next=call('REVISION_CONFLICT',()=>H.prepareOwned(projection,owned,view));
       if(!next.changed)return {changed:false,revision:a.state_revision};
-      const nextProjection=call('INVALID_PROJECTION',()=>freezeProjection(next.projection));
-      const prepared=call('INVALID_PROJECTION',()=>{C.buildHierarchyPlan(nextProjection,next.viewState);return S.create(nextProjection,{budget});});
-      projection=nextProjection;view=next.viewState;scheduler=prepared;
+      const nextProjection=next.projection;
+      const prepared=call('INVALID_PROJECTION',()=>({plan:C.buildHierarchyPlan(nextProjection,next.viewState),scheduler:S.create(nextProjection,{budget})}));
+      projection=nextProjection;view=next.viewState;scheduler=prepared.scheduler;planCache=prepared.plan;
       return {changed:true,revision:projection.source.state_revision};
     }
     function setView(value){
       assertViewShape(value);
-      view=C.normalizeViewState(projection,value);return clone(view);
+      view=C.normalizeViewState(projection,value);planCache=null;return clone(view);
     }
     function toggleCluster(id){
       if(!projection.clusters.some(c=>c.id===id))throw new FPEError('UNKNOWN_ID','unknown cluster');
-      view=C.toggleCluster(projection,view,id);return clone(view);
+      view=C.toggleCluster(projection,view,id);planCache=null;return clone(view);
     }
     function toggleBud(id){
       const parent=projection.clusters.find(c=>c.buds.some(b=>b.id===id));
       if(!parent)throw new FPEError('UNKNOWN_ID','unknown bud');
       if(!view.expandedClusters.includes(parent.id))throw new FPEError('PARENT_COLLAPSED','expand parent first');
-      view=C.toggleBud(projection,view,id);return clone(view);
+      view=C.toggleBud(projection,view,id);planCache=null;return clone(view);
     }
     function step(tick){
       if(!Number.isSafeInteger(tick)||tick<0||tick>Number.MAX_SAFE_INTEGER-16||tick<lastTick)throw new FPEError('INVALID_TICK','tick must be monotonic and in safe range');
@@ -452,7 +484,7 @@ const FPE=(()=>{
     }
     return Object.freeze({accept,setView,toggleCluster,toggleBud,step,request,serialize,
       getProjection:()=>clone(projection),getView:()=>clone(view),
-      getPlan:()=>clone(C.buildHierarchyPlan(projection,view))});
+      getPlan:()=>clone(planCache||(planCache=C.buildHierarchyPlan(projection,view)))});
   }
   function create(initial,options={}){return createRuntime(initial,options,null);}
   function restore(snapshot){const s=validateSnapshot(snapshot);return createRuntime(s.projection,s.options,s);}

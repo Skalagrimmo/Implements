@@ -2,12 +2,18 @@ from .fingerprint import world_fingerprint
 from .world_state import WORLD_STATE_VERSION, state_fingerprint
 
 def validate_world_state(world,state):
+    return _validate_world_state(world,state)
+
+
+def _validate_world_state(world,state,owned_world_fingerprint=None):
+    # The private path is only for a coordinator that owns an unchanged world.
+    # External callers always recompute its fingerprint through the public API.
     errors=[]
 
     if state.get("version")!=WORLD_STATE_VERSION:
         errors.append("world-state version mismatch")
 
-    if state.get("source_world",{}).get("fingerprint")!=world_fingerprint(world):
+    if state.get("source_world",{}).get("fingerprint")!=(world_fingerprint(world) if owned_world_fingerprint is None else owned_world_fingerprint):
         errors.append("world-state source fingerprint mismatch")
 
     graph=world.get("territory_graph",{})

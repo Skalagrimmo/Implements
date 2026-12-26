@@ -532,16 +532,23 @@ function Runtime:assign_local_observations()
   -- Crucial locality rule: PixelGen has already decided which sectors have
   -- direct evidence. EBE assigns evidence only to agents occupying that exact
   -- sector. It does not expand that evidence radius again.
+  local agent_ids
   for _, obs_id in ipairs(Util.sorted_keys(self.available_observations)) do
     local obs = self.available_observations[obs_id]
-    for _, agent_id in ipairs(sorted_agent_ids(self.agents)) do
+    agent_ids = agent_ids or sorted_agent_ids(self.agents)
+    -- Successful delivery runs callbacks that can add/move agents. Preserve
+    -- the old per-observation agent membership and fresh ordering afterwards.
+    local refresh = false
+    for _, agent_id in ipairs(agent_ids) do
       local agent = self.agents[agent_id]
       if Util.same_sector(agent.sector, obs.sector) then
         if self:_deliver_observation(agent_id, obs) then
           delivered = delivered + 1
+          refresh = true
         end
       end
     end
+    if refresh then agent_ids = nil end
   end
 
   return delivered

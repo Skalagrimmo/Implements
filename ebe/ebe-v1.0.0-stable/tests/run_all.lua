@@ -2,6 +2,7 @@ local root=arg[1] or "."
 local tests={
   "tests/package_api.lua",
   "tests/test_core.lua",
+  "tests/test_runtime_fastpaths.lua",
   "tests/test_pixelgen_bridge.lua",
   "tests/test_pixelgen_v100_compat.lua",
   "tests/test_distortion.lua",

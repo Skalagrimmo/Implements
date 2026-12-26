@@ -40,11 +40,10 @@ const FPEScheduler07 = (() => {
     return {entries,lastTick:state.last_tick};
   }
   function create(projection, {budget=8,state=null}={}) {
-    Core.assertProjection(projection);
+    // Standalone callers still get a fully validated detached copy; the
+    // runtime's already owned projection is safe to share without re-cloning.
+    const p = Core.ownProjection(projection);
     integer(budget, 'budget', 1);
-    // Own an immutable detached copy; validation is cached only after a full
-    // deep freeze, so hot scheduler steps never re-hash mutable input.
-    const p = Core.deepFreeze(clone(projection));Core.assertProjection(p);
     let entries,lastTick;
     if(state===null){entries=expectedEntries(p);lastTick=-1;}
     else {const restored=restoreEntries(p,budget,state);entries=restored.entries;lastTick=restored.lastTick;}

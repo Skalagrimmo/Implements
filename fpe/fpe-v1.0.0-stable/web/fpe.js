@@ -6,7 +6,6 @@ const FPE=(()=>{
   const S=node?require('./fpe_scheduler'):FPEScheduler07;
   const VERSION='1.0.0',PROJECTION_SCHEMA='fpe.pixelgen_hierarchy/0.6.0',ACTION_SCHEMA='fpe.action_request/0.10.0',SNAPSHOT_SCHEMA='fpe.runtime_snapshot/0.11.0',RESTORE_VERSIONS=new Set(['0.11.0','0.12.0','1.0.0']);
   const clone=x=>JSON.parse(JSON.stringify(x));
-  const freezeProjection=p=>{C.deepFreeze(p);C.assertProjection(p);return p;};
   class FPEError extends Error {
     constructor(code,message){super(message);this.name='FPEError';this.code=code;}
   }
@@ -57,23 +56,23 @@ const FPE=(()=>{
     if(input.schema!==SNAPSHOT_SCHEMA||!RESTORE_VERSIONS.has(input.runtime_version))throw new FPEError('INVALID_SNAPSHOT','unsupported runtime snapshot schema or version');
     if(input.projection_schema!==PROJECTION_SCHEMA||input.action_request_schema!==ACTION_SCHEMA)throw new FPEError('INVALID_SNAPSHOT','snapshot contract mismatch');
     if(!input.options||typeof input.options!=='object'||Array.isArray(input.options)||!Number.isSafeInteger(input.options.budget)||input.options.budget<1)throw new FPEError('INVALID_SNAPSHOT','invalid snapshot options');
-    call('INVALID_SNAPSHOT',()=>C.assertProjection(input.projection));
+    const owned=call('INVALID_SNAPSHOT',()=>C.ownProjection(input.projection));
     assertViewShape(input.view,'INVALID_SNAPSHOT');
-    const normalized=call('INVALID_SNAPSHOT',()=>C.normalizeViewState(input.projection,input.view));
+    const normalized=call('INVALID_SNAPSHOT',()=>C.normalizeViewState(owned,input.view));
     if(canonical(normalized)!==canonical(input.view))throw new FPEError('INVALID_SNAPSHOT','snapshot view is not canonical for its projection');
     if(!input.clock||typeof input.clock!=='object'||Array.isArray(input.clock)||!Number.isSafeInteger(input.clock.last_tick)||input.clock.last_tick < -1 || input.clock.last_tick > Number.MAX_SAFE_INTEGER-16)throw new FPEError('INVALID_SNAPSHOT','invalid runtime clock');
     if(!input.scheduler||typeof input.scheduler!=='object'||Array.isArray(input.scheduler))throw new FPEError('INVALID_SNAPSHOT','missing scheduler state');
     if(!Number.isSafeInteger(input.scheduler.last_tick)||input.scheduler.last_tick>input.clock.last_tick)throw new FPEError('INVALID_SNAPSHOT','scheduler clock is ahead of runtime clock');
     if(input.scheduler.last_tick!==-1&&input.scheduler.last_tick!==input.clock.last_tick)throw new FPEError('INVALID_SNAPSHOT','scheduler/runtime clocks describe an impossible runtime state');
-    call('INVALID_SNAPSHOT',()=>S.create(input.projection,{budget:input.options.budget,state:input.scheduler}));
+    call('INVALID_SNAPSHOT',()=>S.create(owned,{budget:input.options.budget,state:input.scheduler}));
     if(!input.request_context||typeof input.request_context!=='object'||Array.isArray(input.request_context)||input.request_context.action_request_schema!==ACTION_SCHEMA)throw new FPEError('INVALID_SNAPSHOT','invalid request context');
     if(canonical(input.request_context.source)!==canonical(requestSource(input.projection)))throw new FPEError('INVALID_SNAPSHOT','request context does not match projection source');
-    return clone(input);
+    const snapshot=clone(input);snapshot.projection=owned;return snapshot;
   }
   function createRuntime(initial,options={},restored=null){
     const {budget}=validateOptions(options);
-    let projection=call(restored?'INVALID_SNAPSHOT':'INVALID_PROJECTION',()=>freezeProjection(H.prepare(null,initial,{}).projection));
-    let view,scheduler,lastTick;
+    let projection=call(restored?'INVALID_SNAPSHOT':'INVALID_PROJECTION',()=>H.prepareOwned(null,initial,{}).projection);
+    let view,scheduler,lastTick,planCache=null;
     if(restored){
       view=clone(restored.view);
       scheduler=call('INVALID_SNAPSHOT',()=>S.create(projection,{budget,state:restored.scheduler}));
@@ -82,30 +81,30 @@ const FPE=(()=>{
       view=C.emptyViewState();scheduler=S.create(projection,{budget});lastTick=-1;
     }
     function accept(incoming){
-      call('INVALID_PROJECTION',()=>C.assertProjection(incoming));
-      const a=projection.source,b=incoming.source;
+      const owned=call('INVALID_PROJECTION',()=>C.ownProjection(incoming));
+      const a=projection.source,b=owned.source;
       if(a.seed!==b.seed||a.pixelgen_world_fingerprint!==b.pixelgen_world_fingerprint||JSON.stringify(a.dimensions)!==JSON.stringify(b.dimensions))throw new FPEError('FOREIGN_WORLD','create a new runtime for another world');
       if(b.state_revision<a.state_revision||b.state_tick<a.state_tick)throw new FPEError('STALE_REVISION','revision or tick moved backward');
-      const next=call('REVISION_CONFLICT',()=>H.prepare(projection,incoming,view));
+      const next=call('REVISION_CONFLICT',()=>H.prepareOwned(projection,owned,view));
       if(!next.changed)return {changed:false,revision:a.state_revision};
-      const nextProjection=call('INVALID_PROJECTION',()=>freezeProjection(next.projection));
-      const prepared=call('INVALID_PROJECTION',()=>{C.buildHierarchyPlan(nextProjection,next.viewState);return S.create(nextProjection,{budget});});
-      projection=nextProjection;view=next.viewState;scheduler=prepared;
+      const nextProjection=next.projection;
+      const prepared=call('INVALID_PROJECTION',()=>({plan:C.buildHierarchyPlan(nextProjection,next.viewState),scheduler:S.create(nextProjection,{budget})}));
+      projection=nextProjection;view=next.viewState;scheduler=prepared.scheduler;planCache=prepared.plan;
       return {changed:true,revision:projection.source.state_revision};
     }
     function setView(value){
       assertViewShape(value);
-      view=C.normalizeViewState(projection,value);return clone(view);
+      view=C.normalizeViewState(projection,value);planCache=null;return clone(view);
     }
     function toggleCluster(id){
       if(!projection.clusters.some(c=>c.id===id))throw new FPEError('UNKNOWN_ID','unknown cluster');
-      view=C.toggleCluster(projection,view,id);return clone(view);
+      view=C.toggleCluster(projection,view,id);planCache=null;return clone(view);
     }
     function toggleBud(id){
       const parent=projection.clusters.find(c=>c.buds.some(b=>b.id===id));
       if(!parent)throw new FPEError('UNKNOWN_ID','unknown bud');
       if(!view.expandedClusters.includes(parent.id))throw new FPEError('PARENT_COLLAPSED','expand parent first');
-      view=C.toggleBud(projection,view,id);return clone(view);
+      view=C.toggleBud(projection,view,id);planCache=null;return clone(view);
     }
     function step(tick){
       if(!Number.isSafeInteger(tick)||tick<0||tick>Number.MAX_SAFE_INTEGER-16||tick<lastTick)throw new FPEError('INVALID_TICK','tick must be monotonic and in safe range');
@@ -130,7 +129,7 @@ const FPE=(()=>{
     }
     return Object.freeze({accept,setView,toggleCluster,toggleBud,step,request,serialize,
       getProjection:()=>clone(projection),getView:()=>clone(view),
-      getPlan:()=>clone(C.buildHierarchyPlan(projection,view))});
+      getPlan:()=>clone(planCache||(planCache=C.buildHierarchyPlan(projection,view)))});
   }
   function create(initial,options={}){return createRuntime(initial,options,null);}
   function restore(snapshot){const s=validateSnapshot(snapshot);return createRuntime(s.projection,s.options,s);}

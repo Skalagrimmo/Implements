@@ -1,0 +1,76 @@
+name: Implements runtime audit
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run extended fuzz and stress tests
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: implements-audit-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [pixelgen, ebe, fpe, interop]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Lua
+        if: matrix.suite == 'ebe' || matrix.suite == 'interop'
+        run: sudo apt-get update -qq && sudo apt-get install -y lua5.4
+      - name: Test dependency detection
+        if: matrix.suite == 'pixelgen'
+        run: python tests/test_audit_preflight.py
+      - name: Run portable audit
+        env:
+          SUITE: ${{ matrix.suite }}
+          FULL: ${{ inputs.full || false }}
+        run: |
+          mode=smoke
+          if [ "$FULL" = "true" ]; then mode=full; fi
+          python tools/audit.py --suite "$SUITE" --mode "$mode" --report "reports/$SUITE.json"
+      - name: Headless runtime benchmark smoke
+        if: matrix.suite == 'interop'
+        run: python tools/bench_runtime.py --generations 1 --events 3 --agents 6 --ticks 12 --quiet-steps 4 --report reports/runtime-bench-ci.json
+      - name: Headless runtime benchmark canonical profile
+        if: matrix.suite == 'interop'
+        run: python tools/bench_runtime.py --report reports/runtime-bench-canonical.json
+      - name: Async host integration and failure isolation
+        if: matrix.suite == 'interop'
+        run: python tests/test_async_host.py
+      - name: Live host heartbeat benchmark
+        if: matrix.suite == 'interop'
+        run: python tools/bench_host.py --events 3 --report reports/host-benchmark-ci.json
+      - name: Pipeline parity and partial-handoff isolation
+        if: matrix.suite == 'interop'
+        run: python tests/test_host_pipeline.py
+      - name: Checkpoint envelope hardening
+        if: matrix.suite == 'interop'
+        run: python tests/test_host_checkpoint.py
+      - name: Exact host checkpoint continuation
+        if: matrix.suite == 'interop'
+        run: python tools/bench_checkpoint.py --strict --report reports/host-checkpoint-ci.json
+      - name: Fixed-work scaling and exact large-profile continuation
+        if: matrix.suite == 'interop'
+        run: python tools/bench_scale.py --profile 6x5:30 --profile 8x6:100 --profile 6x5:200 --events 2 --verify-restore --report reports/scale-ci.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: implements-audit-${{ matrix.suite }}
+          path: reports/*.json
+          if-no-files-found: warn

@@ -2,6 +2,13 @@
 
 ## 1.0.0
 
+Runtime-audit fast paths (unchanged stable API and schemas):
+
+- use native synchronous SHA-256 on Node with strictly equivalent portable browser fallback
+- share only fully validated, detached immutable projections between runtime and scheduler; no mutable caller object is trusted
+- cache the validated hierarchy plan until projection/view changes, returning detached copies
+- test native/browser digest and plan parity, hostile inputs and cache/restore isolation
+
 - promote the hardened 0.12 freeze candidate to the stable 1.0 contract with no public behavior/schema widening
 - preserve the frozen 10-method / 11-error API and read-only PixelGen authority boundary
 - accept valid 0.11, 0.12 and 1.0 runtime checkpoints under the unchanged 0.11 snapshot schema

@@ -1,5 +1,8 @@
 local Util = require("ebe.util")
 local Observation = require("ebe.cognition.observation")
+local Memory = require("ebe.cognition.memory")
+local native_all = Memory.all
+local native_claims = Observation.claims
 
 local Belief = {}
 
@@ -12,10 +15,31 @@ local function source_trust(agent, obs)
   return 0.72
 end
 
+-- The native Memory owns detached observations, and native claims() is read-only
+-- and returns detached values. Read native entries directly during this pure
+-- rebuild instead of cloning the entire memory. Preserve the all() protocol
+-- for external memory implementations or overridden conversion hooks.
+local function rebuild_entries(memory)
+  if getmetatable(memory) ~= Memory or memory.all ~= native_all
+     or Observation.claims ~= native_claims then
+    return ipairs(memory:all())
+  end
+  local i = 0
+  return function()
+    while true do
+      i = i + 1
+      local id = memory.order[i]
+      if id == nil then return end
+      local entry = memory.entries[id]
+      if entry then return i, entry end
+    end
+  end
+end
+
 function Belief.rebuild(memory, agent)
   local grouped = {}
 
-  for _, entry in ipairs(memory:all()) do
+  for _, entry in rebuild_entries(memory) do
     local obs = entry.observation
     local trust = source_trust(agent, obs)
 

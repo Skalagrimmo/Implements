@@ -3,6 +3,16 @@ from pathlib import Path
 
 
 def to_plain(value):
+    # Exact JSON scalars cannot have conversion hooks. Avoid repeated
+    # attribute/type checks for the many numeric scene coordinates.
+    kind = type(value)
+    if kind is str or kind is int or kind is float or kind is bool or value is None:
+        return value
+    # Keep the generic conversion path below for subclasses/custom objects.
+    if kind is dict:
+        return {k: to_plain(v) for k, v in value.items() if not str(k).startswith("_")}
+    if kind is list or kind is tuple:
+        return [to_plain(v) for v in value]
     if hasattr(value, "to_dict"):
         return to_plain(value.to_dict())
     if isinstance(value, dict):
