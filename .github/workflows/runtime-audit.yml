@@ -50,6 +50,12 @@ jobs:
       - name: Headless runtime benchmark canonical profile
         if: matrix.suite == 'interop'
         run: python tools/bench_runtime.py --report reports/runtime-bench-canonical.json
+      - name: Async host integration and failure isolation
+        if: matrix.suite == 'interop'
+        run: python tests/test_async_host.py
+      - name: Live host heartbeat benchmark
+        if: matrix.suite == 'interop'
+        run: python tools/bench_host.py --events 3 --report reports/host-benchmark-ci.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

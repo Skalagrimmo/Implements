@@ -106,3 +106,24 @@ processing cannot assume a shared 60 Hz deadline. Authoritative events
 should ultimately be processed on a bounded background queue, with
 revision-consistent delivery to EBE/FPE and snapshots published to the
 render path. This is a design recommendation, not an implemented host.
+
+## Termux recheck after EBE fast paths (commit 8638ab3, 2026-12-26)
+
+Same 6×5 world, 30 NPC, 12 events, 396 FPE updates and 56 evidence deliveries.
+PASS, exact replay/restore. Overall 38.940 s, versus 36.714 s on the previous
+commit and 66.110 s before Python fast paths. The overall run became 6.1%
+slower than the prior run despite faster EBE CPU operations.
+
+| Operation | Previous P50 ms | EBE fast path P50 ms |
+|---|---:|---:|
+| EBE advance quiet | 55.709 | 43.441 |
+| EBE advance after event | 33.489 | 28.239 |
+| EBE assign local | 41.184 | 15.636 |
+| PixelGen apply event (wall) | 709.547 | 765.472 |
+| Bridge projection update (wall) | 183.803 | 220.131 |
+
+The local-assignment median fell 62.0% (2.63×). Python/FPE timing differences
+are run-to-run variation, not changes to those engines in this commit.
+Independent peak RSS was Python 33728 KiB, Lua 9700 KiB, Node 75296 KiB.
+See the new live-host benchmark for simultaneous process sampling and
+synthetic UI heartbeat.
